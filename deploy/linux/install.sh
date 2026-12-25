@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Fresh-machine Mint 22 installer. Do not use to upgrade an existing deployment.
+# Fresh-machine Linux installer: Debian/Ubuntu/Mint, Fedora, Arch and openSUSE
+# families. Do not use to upgrade an existing deployment.
 set -Eeuo pipefail
-trap 'echo "Installation stopped at line $LINENO. Existing files were preserved; inspect the error before retrying." >&2' ERR
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Memory runs on the built-in SQLite store. Hindsight is an opt-in extra, and
 # everything it adds carries a Better Bots name so an existing Hindsight or
@@ -9,16 +9,23 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK_ONLY=0
 WITH_HINDSIGHT=0
 HINDSIGHT_PORT=8888
-REPLACE_NODE=0
+# Better Bots runs on its own copy of Node, so the computer's Node and npm are
+# never replaced. It sits under /usr because bots' sandboxes can see /usr.
+NODE_VERSION=22.24.0
+NODE_SHA256=041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463
+NODE_DIR=/usr/local/lib/better-bots-node
+# How far the install got, which decides what a failure undoes.
+STAGE=checks
+WORK_DIR=
 
-usage() { echo 'Usage: bash install.sh [--check] [--replace-node] [--with-hindsight [--hindsight-port PORT]]' >&2; }
+usage() { echo 'Usage: bash install.sh [--check] [--with-hindsight [--hindsight-port PORT]]' >&2; }
 
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --check) CHECK_ONLY=1 ;;
       --with-hindsight) WITH_HINDSIGHT=1 ;;
-      --replace-node) REPLACE_NODE=1 ;;
+      --replace-node) ;; # Accepted for older instructions; Node is no longer replaced.
       --hindsight-port) [ $# -ge 2 ] || { usage; return 1; }; HINDSIGHT_PORT="$2"; shift ;;
       *) usage; return 1 ;;
     esac
@@ -56,31 +63,38 @@ EOF
   [ "$answer" = yes ] || { echo 'Not installed.' >&2; return 1; }
 }
 
-# NodeSource's Node 22 replaces the distribution's nodejs, and apt then removes
-# Ubuntu's npm with every package that depends on it (eslint, webpack and the
-# like). Say so before anything changes rather than in the middle of apt output.
-check_node_replacement() {
-  [ "${REPLACE_NODE:-0}" = 1 ] && return 0
-  command -v node >/dev/null || return 0
-  [ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 22 ] || return 0
-  dpkg-query -W -f='${Status}' npm 2>/dev/null | grep -q 'install ok installed' || return 0
-  echo "Node $(node --version) and Ubuntu's npm package are installed. Better Bots needs Node 22, and installing it" >&2
-  echo "removes Ubuntu's npm and the packages that depend on it (for example eslint or webpack). Nothing was changed." >&2
-  echo 'Re-run with --replace-node to accept that, or install Node 22 yourself first.' >&2
-  return 1
+# Prints which package manager family this distribution belongs to.
+detect_family() {
+  (
+    ID='' ID_LIKE='' PRETTY_NAME=''
+    . "${1:-/etc/os-release}"
+    for name in $ID $ID_LIKE; do
+      case "$name" in
+        rhel|centos) break ;; # Their repositories lack the agent desktop's packages.
+        debian|ubuntu) echo debian; exit 0 ;;
+        fedora) echo fedora; exit 0 ;;
+        arch) echo arch; exit 0 ;;
+        suse|opensuse*) echo suse; exit 0 ;;
+      esac
+    done
+    echo "${PRETTY_NAME:-This Linux distribution} is not supported yet. Better Bots installs on Debian, Ubuntu, Linux Mint, Fedora, Arch, openSUSE and distributions based on them." >&2
+    exit 1
+  )
 }
 
 check_platform() {
-  [ "$(uname -s)" = Linux ] || { echo 'This installer runs on Linux Mint 22.x.' >&2; return 1; }
+  [ "$(uname -s)" = Linux ] || { echo 'This installer is for Linux.' >&2; return 1; }
   [ "$(uname -m)" = x86_64 ] || { echo 'This package targets 64-bit Intel/AMD computers.' >&2; return 1; }
-  . "${1:-/etc/os-release}"
-  [ "${ID:-}" = linuxmint ] && [[ "${VERSION_ID:-}" = 22 || "${VERSION_ID:-}" = 22.* ]] && [ "${UBUNTU_CODENAME:-}" = noble ] || {
-    echo 'This alpha targets Linux Mint 22.x (Ubuntu 24.04 base), not Mint 21.x or LMDE.' >&2; return 1;
-  }
-  [ -d /run/systemd/system ] || { echo 'A running systemd desktop is required.' >&2; return 1; }
+  FAMILY=$(detect_family "${1:-/etc/os-release}") || return 1
+  [ ! -e /run/ostree-booted ] || { echo 'Image-based systems (Silverblue, Kinoite, Bazzite) are not supported: their system folders are read-only.' >&2; return 1; }
+  [ -L /bin ] && [ -L /lib ] || { echo "This system keeps /bin and /lib apart from /usr, which the bots' sandbox does not support. Upgrade to a newer release." >&2; return 1; }
+  if [ "${WITH_HINDSIGHT:-0}" = 1 ] && ! ( . "${1:-/etc/os-release}"; [ "${UBUNTU_CODENAME:-}" = noble ] ); then
+    echo '--with-hindsight needs Ubuntu 24.04 or Linux Mint 22 (it uses their PostgreSQL 16). Without it, memory works on the built-in SQLite store.' >&2; return 1
+  fi
+  [ -d /run/systemd/system ] || { echo 'A running systemd is required.' >&2; return 1; }
   local items=(/opt/better-bots /var/lib/better-bots /etc/better-bots.env /etc/systemd/system/better-bots.service
     /etc/systemd/system/better-bots.service.d /usr/local/bin/better-bots-open /usr/local/bin/better-bots-backup
-    /usr/share/applications/better-bots.desktop)
+    /usr/share/applications/better-bots.desktop "$NODE_DIR")
   local accounts=(better-bots) units=(better-bots) ports=(4173)
   if [ "${WITH_HINDSIGHT:-0}" = 1 ]; then
     items+=(/opt/better-bots-hindsight /var/lib/better-bots-hindsight /etc/systemd/system/better-bots-hindsight.service)
@@ -93,10 +107,11 @@ check_platform() {
     if getent passwd "$account" >/dev/null; then echo "Existing $account account; manual review required." >&2; return 1; fi
   done
   for unit in "${units[@]}"; do
-    [ "$(systemctl show "$unit.service" --property=LoadState --value)" = not-found ] || { echo "Existing $unit service; left unchanged." >&2; return 1; }
+    local state
+    state=$(systemctl show "$unit.service" --property=LoadState --value) || { echo 'systemd is not answering. If this computer just started, wait a moment and try again.' >&2; return 1; }
+    [ "$state" = not-found ] || { echo "Existing $unit service; left unchanged." >&2; return 1; }
   done
-  check_node_replacement
-  command -v python3 >/dev/null || { echo 'Python 3 is required (included in Mint).' >&2; return 1; }
+  command -v python3 >/dev/null || { echo 'Python 3 is required. Install python3 with your package manager.' >&2; return 1; }
   python3 - "${ports[@]}" <<'PY'
 import socket, sys
 for port in map(int, sys.argv[1:]):
@@ -160,6 +175,138 @@ UNIT
   [ "$ready" -eq 1 ] || { echo 'Memory startup failed. Inspect: journalctl -u better-bots-hindsight' >&2; exit 1; }
 }
 
+# The browser bots use. A snap cannot run under the hardened service, and only
+# programs under /usr are visible in a bot's sandbox.
+native_browser() {
+  local name path
+  for name in firefox firefox-esr; do
+    path="${1:-/usr/bin}/$name"
+    [ -x "$path" ] || continue
+    case "$(readlink -f "$path")" in /snap/*|*/usr/bin/snap) continue ;; esac
+    if [ "$(head -c 2 "$path" | tr -d '\0')" = '#!' ] && grep -q '/snap/' "$path"; then continue; fi
+    echo "$name"; return 0
+  done
+  return 1
+}
+
+apt_has() { apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate: [^(]'; }
+
+# Ubuntu's own firefox package is only a snap. Mozilla's repository has a real
+# one; the pin limits that repository to firefox-esr so nothing else changes.
+add_mozilla_repository() {
+  local key=/etc/apt/keyrings/better-bots-mozilla.asc
+  install -d -m 0755 /etc/apt/keyrings
+  curl -fsSL --retry 3 https://packages.mozilla.org/apt/repo-signing-key.gpg -o "$WORK_DIR/mozilla.asc"
+  gpg --homedir "$WORK_DIR" --show-keys --with-colons "$WORK_DIR/mozilla.asc" 2>/dev/null \
+    | grep -q '^fpr:*35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3:' || { echo "Mozilla's signing key is not the expected one." >&2; exit 1; }
+  install -m 644 "$WORK_DIR/mozilla.asc" "$key"
+  echo "deb [signed-by=$key] https://packages.mozilla.org/apt mozilla main" > /etc/apt/sources.list.d/better-bots-mozilla.list
+  printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: -1\n\nPackage: firefox-esr\nPin: origin packages.mozilla.org\nPin-Priority: 500\n' \
+    > /etc/apt/preferences.d/better-bots-mozilla
+  chmod 644 /etc/apt/sources.list.d/better-bots-mozilla.list /etc/apt/preferences.d/better-bots-mozilla
+  apt-get update
+}
+
+# True when the kernel lets only AppArmor-approved programs create user
+# namespaces, as Ubuntu 24.04 and later do.
+userns_restricted() { [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 1 ]; }
+
+install_packages() {
+  local packages
+  case "$FAMILY" in
+    debian)
+      export DEBIAN_FRONTEND=noninteractive
+      packages=(ca-certificates curl gnupg bubblewrap poppler-utils xvfb x11vnc xdotool scrot
+        fluxbox pcmanfm xterm dbus-x11 fonts-dejavu-core xdg-utils python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1)
+      ! userns_restricted || packages+=(apparmor)
+      [ "$WITH_HINDSIGHT" = 0 ] || packages+=(python3-venv python3-pip postgresql-16 postgresql-16-pgvector)
+      # Someone else's broken repository should not stop this install.
+      apt-get update || echo 'Some package lists did not refresh; continuing.' >&2
+      apt-get install -y "${packages[@]}"
+      if ! native_browser >/dev/null; then
+        apt_has firefox-esr || add_mozilla_repository
+        apt-get install -y firefox-esr
+      fi ;;
+    fedora)
+      packages=(ca-certificates curl bubblewrap poppler-utils xorg-x11-server-Xvfb x11vnc xdotool scrot fluxbox pcmanfm
+        xterm dbus-daemon dejavu-sans-fonts dejavu-sans-mono-fonts xdg-utils python3-gobject gtk3 webkit2gtk4.1)
+      native_browser >/dev/null || packages+=(firefox)
+      dnf install -y "${packages[@]}" ;;
+    arch)
+      packages=(ca-certificates curl bubblewrap poppler xorg-server-xvfb x11vnc xdotool scrot fluxbox pcmanfm
+        xterm dbus ttf-dejavu xdg-utils python-gobject gtk3 webkit2gtk-4.1)
+      native_browser >/dev/null || packages+=(firefox)
+      # Never refresh the lists alone: installing against newer lists without a
+      # full upgrade can break an Arch system. Upgrading is the owner's decision.
+      pacman -S --needed --noconfirm "${packages[@]}" || {
+        echo 'pacman could not install the packages, usually because the system is behind. Run: sudo pacman -Syu   then install again.' >&2; exit 1; } ;;
+    suse)
+      packages=(ca-certificates curl bubblewrap poppler-tools xorg-x11-server-Xvfb x11vnc xdotool scrot fluxbox pcmanfm
+        xterm dbus-1-daemon dejavu-fonts xdg-utils python3-gobject python3-gobject-Gdk typelib-1_0-Gtk-3_0 typelib-1_0-WebKit2-4_1 imlib2-loaders)
+      native_browser >/dev/null || packages+=(MozillaFirefox)
+      zypper --non-interactive install --no-recommends "${packages[@]}" ;;
+  esac
+  BROWSER=$(native_browser) || { echo 'A Firefox that is not a snap is required for the agent desktop.' >&2; exit 1; }
+}
+
+fetch_node() {
+  local name="node-v$NODE_VERSION-linux-x64"
+  echo "Downloading Node $NODE_VERSION for Better Bots"
+  curl -fsSL --retry 3 "https://nodejs.org/dist/v$NODE_VERSION/$name.tar.gz" -o "$WORK_DIR/node.tar.gz"
+  printf '%s  %s\n' "$NODE_SHA256" "$WORK_DIR/node.tar.gz" | sha256sum --check --quiet
+  mkdir "$WORK_DIR/node"
+  tar -xzf "$WORK_DIR/node.tar.gz" -C "$WORK_DIR/node" --strip-components=1 --no-same-owner
+}
+
+# Runs a command as the service account with the limits in better-bots.service
+# that affect the bots' sandbox. The first argument is RestrictSUIDSGID.
+as_service() {
+  local suid="$1"; shift
+  systemd-run --quiet --wait --pipe --property=User=better-bots --property=NoNewPrivileges=yes --property=ProtectSystem=strict \
+    --property=ProtectHome=yes --property=PrivateTmp=yes --property=LockPersonality=yes --property=RestrictRealtime=yes \
+    --property=SystemCallArchitectures=native --property=ProtectClock=yes --property=ProtectKernelModules=yes \
+    --property=RestrictSUIDSGID="$suid" "$@"
+}
+
+# systemd refuses the openat2 system call under RestrictSUIDSGID. Some builds of
+# bubblewrap 0.12 (Debian 13, Arch) cannot start without it; others fall back.
+# Ask about the call, not today's bubblewrap: one that works now can stop working
+# at its next security update, and then every bot command fails.
+openat2_allowed() {
+  as_service yes /usr/bin/python3 -I -c '
+import ctypes, errno, os
+libc = ctypes.CDLL(None, use_errno=True)
+how = (ctypes.c_uint64 * 3)(os.O_PATH, 0, 0)
+opened = libc.syscall(437, -100, b"/usr", how, ctypes.sizeof(how))
+raise SystemExit(opened < 0 and ctypes.get_errno() == errno.ENOSYS)'
+}
+
+# Runs however the installer ends. Until the service first starts, everything
+# below was created by this run (check_platform found none of it), so removing
+# it loses nothing and lets the next attempt start clean.
+finish() {
+  local code=$?
+  trap - EXIT ERR
+  [ -z "$WORK_DIR" ] || rm -rf -- "$WORK_DIR"
+  [ "$code" -ne 0 ] || exit 0
+  case "$STAGE" in
+    packages) echo 'Better Bots was not installed. Packages added so far were kept; you can run the installer again.' >&2 ;;
+    files)
+      if [ "$WITH_HINDSIGHT" = 1 ]; then
+        echo 'Installation stopped. Existing files were preserved; inspect the error before retrying.' >&2
+      else
+        rm -rf -- /opt/better-bots "$NODE_DIR" /var/lib/better-bots /etc/systemd/system/better-bots.service.d
+        rm -f -- /etc/systemd/system/better-bots.service
+        userdel better-bots 2>/dev/null || true
+        groupdel better-bots 2>/dev/null || true
+        systemctl daemon-reload || true
+        echo 'Installation stopped and its files were removed; you can run the installer again.' >&2
+      fi ;;
+    started) echo 'Installation stopped after Better Bots first started. Its files were kept; inspect the error before retrying.' >&2 ;;
+  esac
+  exit "$code"
+}
+
 main() {
 parse_args "$@"
 check_platform
@@ -171,53 +318,47 @@ if [ "$CHECK_ONLY" = 1 ]; then
 fi
 confirm_autonomy || exit 1
 if [ "$(id -u)" -ne 0 ]; then
+  command -v sudo >/dev/null || { echo 'sudo is not installed. Run this installer as root instead.' >&2; exit 1; }
   echo 'Installing Better Bots requires administrator access.'
   exec sudo env BETTER_BOTS_ACCEPT_AUTONOMY=yes bash "$ROOT/install.sh" "$@"
 fi
+[ -w /usr ] || { echo 'The system folders on this computer are read-only, so Better Bots cannot be installed here.' >&2; exit 1; }
+# Package managers build shared caches that every user must be able to read.
+umask 022
+trap 'echo "Failed at line $LINENO." >&2' ERR
+trap finish EXIT
+STAGE=packages
+WORK_DIR=$(mktemp -d /var/tmp/better-bots-install.XXXXXX)
+install_packages
 umask 077
-export DEBIAN_FRONTEND=noninteractive
-PACKAGES=(ca-certificates curl gnupg bubblewrap apparmor apparmor-utils poppler-utils xvfb x11vnc xdotool scrot
-  fluxbox pcmanfm xterm dbus-x11 fonts-dejavu-core xdg-utils python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1)
-[ "$WITH_HINDSIGHT" = 0 ] || PACKAGES+=(python3-venv python3-pip postgresql-16 postgresql-16-pgvector)
-apt-get update
-apt-get install -y "${PACKAGES[@]}"
-if ! command -v node >/dev/null || [ "$(node -p 'Number(process.versions.node.split(".")[0])')" -lt 22 ]; then
-  # Use the signed NodeSource repository, without executing a downloaded script.
-  [ ! -e /etc/apt/keyrings/better-bots-nodesource.gpg ] || { echo 'Review existing NodeSource key before retrying.' >&2; exit 1; }
-  [ ! -e /etc/apt/sources.list.d/better-bots-node.list ] || { echo 'Review existing NodeSource source before retrying.' >&2; exit 1; }
-  install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/better-bots-nodesource.gpg
-  chmod 644 /etc/apt/keyrings/better-bots-nodesource.gpg
-  echo 'deb [signed-by=/etc/apt/keyrings/better-bots-nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main' > /etc/apt/sources.list.d/better-bots-node.list
-  chmod 644 /etc/apt/sources.list.d/better-bots-node.list
-  apt-get update
-  apt-get install -y nodejs
-fi
-command -v npm >/dev/null || { echo 'The Node installation must include npm.' >&2; exit 1; }
-# Mint supplies a native Firefox. Leave its policies and the user's profile alone.
-command -v firefox >/dev/null || apt-get install -y firefox
-if firefox --version 2>/dev/null | grep -qi snap; then echo 'A native Firefox package is required for the agent desktop.' >&2; exit 1; fi
+fetch_node
 
-useradd --system --home /var/lib/better-bots --shell /usr/sbin/nologin better-bots
+STAGE=files
+useradd --system --user-group --home-dir /var/lib/better-bots --shell /usr/sbin/nologin better-bots
 install -d -o better-bots -g better-bots -m 0750 /var/lib/better-bots
 install -d -m 0755 /opt/better-bots
 cp -R "$ROOT/." /opt/better-bots/
 chown -R root:root /opt/better-bots
 chmod -R u=rwX,go=rX /opt/better-bots
+cp -R "$WORK_DIR/node" "$NODE_DIR"
+chown -R root:root "$NODE_DIR"
+chmod -R u=rwX,go=rX "$NODE_DIR"
 # Dependencies install as the service account in a temporary build folder,
 # never run npm package hooks as root.
-BUILD_DIR=$(mktemp -d /var/tmp/better-bots-build.XXXXXX)
-chown better-bots:better-bots "$BUILD_DIR"
+chmod 711 "$WORK_DIR"
+BUILD_DIR="$WORK_DIR/build"
+install -d -o better-bots -g better-bots -m 0700 "$BUILD_DIR"
 install -o better-bots -g better-bots -m 0644 /opt/better-bots/package{,-lock}.json "$BUILD_DIR/"
-(cd "$BUILD_DIR" && sudo -u better-bots env HOME=/var/lib/better-bots npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-mv "$BUILD_DIR/node_modules" /opt/better-bots/node_modules
+(cd "$BUILD_DIR" && runuser -u better-bots -- env HOME="$BUILD_DIR" PATH="$NODE_DIR/bin:/usr/bin:/bin" npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+cp -R "$BUILD_DIR/node_modules" /opt/better-bots/node_modules
 chown -R root:root /opt/better-bots/node_modules
 chmod -R u=rwX,go=rX /opt/better-bots/node_modules
-rm "$BUILD_DIR/package.json" "$BUILD_DIR/package-lock.json"
-rmdir "$BUILD_DIR"
+# Fedora's SELinux decides what a service may run from these labels.
+if command -v restorecon >/dev/null; then restorecon -RF /opt/better-bots "$NODE_DIR" /var/lib/better-bots; fi
 
 # Keep the existing distro profile if provided. Never disable namespace
 # restrictions system-wide; prove that the service account can use bwrap.
+if userns_restricted; then
 if [ ! -e /etc/apparmor.d/bwrap ]; then
   cat > /etc/apparmor.d/bwrap <<'AA'
 abi <abi/4.0>,
@@ -230,20 +371,42 @@ AA
   chmod 644 /etc/apparmor.d/bwrap
 fi
 apparmor_parser -r /etc/apparmor.d/bwrap
-systemd-run --quiet --wait --pipe --property=User=better-bots --property=NoNewPrivileges=yes --property=ProtectSystem=strict --property=ProtectHome=yes --property=PrivateTmp=yes /usr/bin/bwrap --ro-bind / / --unshare-user --unshare-pid --unshare-uts --unshare-ipc --unshare-net --proc /proc --dev /dev /usr/bin/true
+fi
+# Prove the sandbox starts under the same limits the service will have.
+RESTRICT_SUID=yes
+openat2_allowed || RESTRICT_SUID=no
+as_service "$RESTRICT_SUID" /usr/bin/bwrap --unshare-user --unshare-pid --unshare-uts --unshare-ipc --unshare-net \
+  --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+  --proc /proc --dev /dev --tmpfs /tmp /bin/true || {
+  echo "The bots' sandbox (bubblewrap) cannot start here. The kernel may forbid user namespaces: check kernel.unprivileged_userns_clone and user.max_user_namespaces." >&2; exit 1; }
 
 install -m 644 /opt/better-bots/deploy/better-bots.service /etc/systemd/system/better-bots.service
+install -d -m 0755 /etc/systemd/system/better-bots.service.d
+cat > /etc/systemd/system/better-bots.service.d/runtime.conf <<UNIT
+[Service]
+# Better Bots' own Node, and the browser this installer found.
+ExecStart=
+ExecStart=$NODE_DIR/bin/node src/server.js
+Environment=PATH=/var/lib/better-bots/.local/bin:$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BETTER_BOTS_BROWSER=$BROWSER
+UNIT
+[ "$RESTRICT_SUID" = yes ] || cat >> /etc/systemd/system/better-bots.service.d/runtime.conf <<'UNIT'
+# systemd refuses openat2 under RestrictSUIDSGID, and some bubblewrap 0.12 builds
+# need it: with the limit on, every bot command fails there. NoNewPrivileges stays on.
+RestrictSUIDSGID=no
+UNIT
+chmod 644 /etc/systemd/system/better-bots.service.d/runtime.conf
 BACKUP_ENV=BETTER_BOTS_BACKUP_DATABASE=none
 if [ "$WITH_HINDSIGHT" = 1 ]; then
   install_hindsight
 else
   # The shared unit requires a memory engine; with SQLite there is nothing extra to run.
-  install -d -m 0755 /etc/systemd/system/better-bots.service.d
   printf '[Service]\n# Memory runs on the built-in SQLite store.\nEnvironment=BETTER_BOTS_REQUIRE_HINDSIGHT=0\n' \
     > /etc/systemd/system/better-bots.service.d/memory.conf
   chmod 644 /etc/systemd/system/better-bots.service.d/memory.conf
 fi
 systemctl daemon-reload
+STAGE=started
 systemctl enable --now better-bots
 READY=0
 for _ in $(seq 1 30); do
@@ -259,7 +422,7 @@ LOGIN_SAVED=0
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -s /var/lib/better-bots/console-token ]; then
   USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
   printf 'http://127.0.0.1:4173/#token=%s\n' "$(cat /var/lib/better-bots/console-token)" \
-    | sudo -u "$SUDO_USER" sh -c 'umask 077; mkdir -p "$1" && cat > "$1/console-url"' _ "$USER_HOME/.config/better-bots" \
+    | runuser -u "$SUDO_USER" -- sh -c 'umask 077; mkdir -p "$1" && cat > "$1/console-url"' _ "$USER_HOME/.config/better-bots" \
     && LOGIN_SAVED=1
 fi
 # The app opens in its own window, signed in with the saved login link.

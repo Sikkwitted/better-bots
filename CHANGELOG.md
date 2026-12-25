@@ -7,6 +7,23 @@ releases may change behaviour and stored data formats.
 
 ## [Unreleased]
 
+### Added
+
+- **One-line install.** `curl … install.sh | bash` works without git or a clone.
+- **More Linux distributions.** The installer now supports Debian, Ubuntu, Fedora,
+  Arch and openSUSE families as well as Linux Mint 22. Ubuntu 24.04 was documented
+  but refused.
+
+### Fixed
+
+- The Linux installer uses its own checksum-verified Node.js instead of replacing
+  the computer's, so `--replace-node` is no longer needed.
+- Bots' commands and desktops failed under the systemd service with some
+  bubblewrap 0.12 builds (Debian 13, Arch). The Linux installer turns off
+  `RestrictSUIDSGID` where systemd blocks a system call they need.
+- A Linux install that fails before the app first starts removes its files, so it
+  can be run again.
+
 ### Changed
 
 - **Bots are autonomous by default.** Give a bot a task and it works until the

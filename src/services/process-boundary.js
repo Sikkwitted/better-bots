@@ -48,7 +48,8 @@ export function desktopCommand({ command, args, home, workspace, display, isolat
     '--die-with-parent', '--new-session', '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
     '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
     ...browserMount,
-    '--ro-bind-try', '/run/systemd/resolve', '/run/systemd/resolve',
+    // Where resolv.conf points on systemd-resolved, NetworkManager and openSUSE hosts.
+    ...['/run/systemd/resolve', '/run/NetworkManager/resolv.conf', '/run/netconfig'].flatMap((p) => ['--ro-bind-try', p, p]),
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
     '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/sbin', '/sbin',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--dir', '/tmp/.X11-unix',

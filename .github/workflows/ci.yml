@@ -85,6 +85,6 @@ jobs:
       - name: Export the Linux release and verify it ships only the harness
         run: |
           python3 -c "import importlib.util as u; s = u.spec_from_file_location('release', 'tools/build-linux-release.py'); m = u.module_from_spec(s); s.loader.exec_module(m); m.export(archives=False)"
-          cd artifacts/linux-release/better-bots-mint-22-alpha
+          cd artifacts/linux-release/better-bots-linux-x86_64
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           node verify-release.mjs

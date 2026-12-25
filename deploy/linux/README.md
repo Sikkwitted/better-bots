@@ -1,7 +1,8 @@
-# Better Bots on Linux Mint and Ubuntu
+# Better Bots on Linux
 
-One installer for **Linux Mint 22.x or Ubuntu 24.04, 64-bit Intel/AMD**. Mint 21.x
-and LMDE are not supported. It needs internet access and an administrator
+One installer for **64-bit Intel/AMD** Debian, Ubuntu, Linux Mint, Fedora, Arch,
+openSUSE and distributions based on them, with systemd. RHEL and its rebuilds and
+image-based systems such as Silverblue are not supported. It needs internet access and an administrator
 password. It installs Better Bots as a background service and adds **Better Bots**
 to the application menu, which opens the app in its own window.
 
@@ -16,30 +17,40 @@ From a checkout of this repository:
 python3 tools/build-linux-release.py
 ```
 
-This writes a self-extracting `better-bots-mint-22-alpha.run`, a `.tar.gz` of the
+This writes a self-extracting `better-bots-linux-x86_64.run`, a `.tar.gz` of the
 same files, and checksums to `artifacts/linux-release/`. Each artifact contains a
 `BUILD.json` that records the source revision it was built from.
 
 ## Installing
 
-Open a terminal in the folder with the installer and run:
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sikkwitted/better-bots/main/install.sh | bash
+```
+
+Installer options go after `bash -s --`, for example `bash -s -- --check`, which
+checks the computer and installs nothing.
+
+To use a package you built instead, open a terminal in the folder with the installer and run:
 
 ```sh
-bash better-bots-mint-22-alpha.run
+bash better-bots-linux-x86_64.run
 ```
 
 Or extract the `.tar.gz`, open its folder in a terminal, and run `bash install.sh`.
 
 The installer checks the computer and package before changing anything, asks for
-administrator access, and installs the app, Node.js 22 if needed, and the agent
-desktop tools. It adds **Better Bots** to the application menu. The app opens in
+administrator access, and installs the app, its own copy of Node.js, and the agent
+desktop tools from your distribution. It adds **Better Bots** to the application menu. The app opens in
 its own window, already signed in: the installer saves your login link in
 `~/.config/better-bots/console-url`, readable only by you. Closing the window
 leaves the service running, so your bots keep working.
 
-If an older Node and Ubuntu's own `npm` package are installed, the installer stops
-first: installing Node 22 removes that `npm` and the packages that depend on it.
-Re-run with `--replace-node` to accept that.
+The Node.js and npm already on your computer are not changed. Ubuntu's own Firefox
+is a snap, which the bots' desktop cannot use, so there the installer adds
+Mozilla's package repository, limited to `firefox-esr`. Your Firefox and its icon stay
+as they are, but typing `firefox` in a terminal then opens the ESR one.
+On Arch the installer does not upgrade your system; if pacman cannot install the
+packages, run `sudo pacman -Syu` first.
 
 After installing, open **App settings → AI providers** to connect your own
 models, then create a bot. ChatGPT subscription sign-in and `uvx`-based plugins
@@ -52,7 +63,7 @@ Memory works out of the box on the built-in SQLite store: no database server, no
 extra service and no extra port. A PostgreSQL or Hindsight you already run is
 left alone.
 
-Hindsight is optional. To add it, run the installer with `--with-hindsight` (and
+Hindsight is optional, and this option needs Ubuntu 24.04 or Linux Mint 22. To add it, run the installer with `--with-hindsight` (and
 `--hindsight-port PORT` if 8888 is taken). It installs PostgreSQL 16 if needed and
 gives Better Bots its own `better-bots-hindsight` account and service and its own
 `better_bots_hindsight` database in the existing 16/main cluster. Hindsight needs
@@ -65,6 +76,7 @@ files. The installer runs no paid inference.
 ## Paths
 
 - App: `/opt/better-bots`
+- Its Node.js: `/usr/local/lib/better-bots-node`
 - Bots, settings, conversations and SQLite memory: `/var/lib/better-bots`
 - With `--with-hindsight`: `/opt/better-bots-hindsight`, `/var/lib/better-bots-hindsight`
   and the PostgreSQL database `better_bots_hindsight`
@@ -74,9 +86,10 @@ The console and memory API listen only on this computer.
 ## Existing installations
 
 This installer is for a new installation. It refuses existing Better Bots paths,
-service accounts or services, and does not erase or migrate them. If an
-interrupted install leaves them behind, keep them and inspect the failure before
-trying again. It does not change your browser policies or disable AppArmor
+service accounts or services, and does not erase or migrate them. An install that
+fails before Better Bots first starts removes its own files, so you can run it
+again. After that point, or with Hindsight, it keeps them: inspect the failure
+before trying again. It does not change your browser policies or disable AppArmor
 globally.
 
 ## After installing

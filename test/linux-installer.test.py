@@ -24,18 +24,90 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('exec /usr/bin/python3 -I /opt/better-bots/window.py', script)
         self.assertIn('gir1.2-webkit2-4.1', script)
 
-    def test_rejects_non_linux_before_sudo(self):
-        result = subprocess.run(['bash','-c', 'source "$1"; uname() { echo Darwin; }; check_platform', '_', str(ROOT/'deploy/linux/install.sh')], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Linux Mint', result.stderr)
+    def shell(self, script, *args, **kwargs):
+        return subprocess.run(['bash', '-c', 'source "$1"; shift; ' + script, '_', str(ROOT/'deploy/linux/install.sh'), *args],
+                              capture_output=True, text=True, **kwargs)
 
-    def test_rejects_unsupported_mint_and_lmde(self):
-        for content in ['ID=linuxmint\nVERSION_ID=21.3\nUBUNTU_CODENAME=jammy', 'ID=linuxmint\nVERSION_ID=6\n', 'ID=ubuntu\nVERSION_ID=24.04\nUBUNTU_CODENAME=noble']:
-            with tempfile.NamedTemporaryFile(mode='w') as release:
-                release.write(content); release.flush()
-                result = subprocess.run(['bash','-c', 'source "$1"; uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }; check_platform "$2"', '_', str(ROOT/'deploy/linux/install.sh'), release.name], capture_output=True,text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('not Mint 21.x or LMDE', result.stderr)
+    def test_rejects_non_linux_before_sudo(self):
+        result = self.shell('uname() { echo Darwin; }; check_platform')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('for Linux', result.stderr)
+
+    def family(self, content):
+        with tempfile.NamedTemporaryFile(mode='w') as release:
+            release.write(content); release.flush()
+            return self.shell('detect_family "$1"', release.name)
+
+    def test_recognises_each_distribution_family(self):
+        for content, family in {
+            'ID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\nUBUNTU_CODENAME=noble': 'debian',
+            'ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="22.1"': 'debian',
+            'ID=debian\nVERSION_ID="13"': 'debian',
+            'ID=pop\nID_LIKE="ubuntu debian"': 'debian',
+            'ID=fedora\nVERSION_ID=43': 'fedora',
+            'ID=arch': 'arch',
+            'ID=endeavouros\nID_LIKE=arch': 'arch',
+            'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"': 'suse',
+        }.items():
+            result = self.family(content)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, family), content)
+
+    def test_names_an_unsupported_distribution(self):
+        for content in ['ID=alpine\nPRETTY_NAME="Some Linux"', 'ID=nixos\nPRETTY_NAME="Some Linux"',
+                        'ID="rocky"\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Some Linux"']:
+            result = self.family(content)
+            self.assertNotEqual(result.returncode, 0, content)
+            self.assertIn('Some Linux is not supported yet', result.stderr)
+
+    def test_never_picks_a_snap_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def program(name, text):
+                (Path(directory)/name).write_text(text); (Path(directory)/name).chmod(0o755)
+            program('firefox', '#!/bin/sh\nexec /snap/bin/firefox "$@"\n')
+            self.assertNotEqual(self.shell('native_browser "$1"', directory).returncode, 0)
+            program('firefox-esr', '#!/bin/sh\nexec /usr/lib/firefox-esr/firefox-esr "$@"\n')
+            self.assertEqual(self.shell('native_browser "$1"', directory).stdout.strip(), 'firefox-esr')
+            program('firefox', '#!/bin/sh\nexec /usr/lib/firefox/firefox "$@"\n')
+            self.assertEqual(self.shell('native_browser "$1"', directory).stdout.strip(), 'firefox')
+
+    def test_relaxes_one_service_limit_only_where_it_breaks_the_sandbox(self):
+        script = (ROOT/'deploy/linux/install.sh').read_text()
+        self.assertIn('openat2_allowed || RESTRICT_SUID=no', script)
+        self.assertIn('[ "$RESTRICT_SUID" = yes ] || cat >>', script)
+        # The probe must keep matching the unit, or it passes where bots fail.
+        probe = script[script.index('as_service() {'):script.index('openat2_allowed() {')]
+        for line in (ROOT/'deploy/better-bots.service').read_text().splitlines():
+            if line.startswith(('NoNew', 'Private', 'Protect', 'Lock', 'Restrict', 'SystemCall')):
+                expected = 'RestrictSUIDSGID="$suid"' if line.startswith('RestrictSUIDSGID') else line
+                self.assertIn('--property=' + expected, probe)
+
+    def test_leaves_the_computers_node_alone(self):
+        script = (ROOT/'deploy/linux/install.sh').read_text()
+        self.assertNotIn('nodesource', script.lower())
+        self.assertIn('sha256sum --check --quiet', script[script.index('fetch_node() {'):script.index('finish() {')])
+        self.assertIn('ExecStart=$NODE_DIR/bin/node src/server.js', script)
+
+    def test_curl_entry_point_downloads_and_runs_the_packaged_installer(self):
+        # Piped to bash with no checkout around it, as the README's command does.
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory)/'source.tar.gz'
+            stub = Path(directory)/'stub'
+            (stub/'deploy/linux').mkdir(parents=True); (stub/'tools').mkdir()
+            (stub/'deploy/linux/install.sh').write_text('')
+            (stub/'tools/build-linux-release.py').write_text(
+                'from pathlib import Path\n'
+                'def export(*, archives=True):\n'
+                '    out = Path(__file__).resolve().parents[1]/"artifacts/linux-release/better-bots-linux-x86_64"\n'
+                '    out.mkdir(parents=True)\n'
+                '    (out/"install.sh").write_text(\'echo "ran $*"; exit 7\')\n')
+            subprocess.run(['tar', '-czf', str(archive), '-C', directory, 'stub'], check=True)
+            env = {**os.environ, 'BETTER_BOTS_ARCHIVE_URL': archive.as_uri(), 'TMPDIR': directory}
+            before = set(os.listdir(directory))
+            result = subprocess.run(['bash', '-s', '--', '--check'], input=(ROOT/'install.sh').read_text(),
+                                    capture_output=True, text=True, env=env, cwd=directory)
+            self.assertIn('ran --check', result.stdout, result.stderr)
+            self.assertEqual(result.returncode, 7, 'the installer decides the exit code')
+            self.assertEqual(set(os.listdir(directory)), before, 'the download is cleaned up')
 
     def test_private_env_restricts_mode_preserves_literals_and_refuses_overwrite(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -77,21 +149,6 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(parse('--with-hindsight', '--hindsight-port', '9888').stdout.split(), ['1', '9888', '0'])
         for args in (['--hindsight-port'], ['--hindsight-port', '80'], ['--hindsight-port', '4173'], ['--hindsight-port', '8x'], ['--force']):
             self.assertNotEqual(parse(*args).returncode, 0, args)
-
-    def test_refuses_to_remove_ubuntu_npm_without_consent(self):
-        def check(node_major, npm_installed, *args):
-            dpkg = 'echo "install ok installed"' if npm_installed else 'return 1'
-            script = ('source "$1"; shift; parse_args "$@"; '
-                      f'node() {{ if [ "$1" = --version ]; then echo v{node_major}.0.0; else echo {node_major}; fi; }}; '
-                      f'dpkg-query() {{ {dpkg}; }}; check_node_replacement')
-            return subprocess.run(['bash', '-c', script, '_', str(ROOT/'deploy/linux/install.sh'), *args], capture_output=True, text=True)
-        refused = check(18, True)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('--replace-node', refused.stderr)
-        self.assertIn('Nothing was changed', refused.stderr)
-        self.assertEqual(check(18, True, '--replace-node').returncode, 0)
-        self.assertEqual(check(18, False).returncode, 0, 'no Ubuntu npm: nothing to remove')
-        self.assertEqual(check(22, True).returncode, 0, 'Node 22 already: no replacement')
 
     def test_memory_ports_validated(self):
         self.assertEqual(module.port('5433'), '5433')
