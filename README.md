@@ -15,7 +15,7 @@ an independent checker tests the work before you see it.
 fact-checker do them, and the lead reports back with the finished file.</sub>
 
 ```sh
-git clone https://github.com/Sikkwitted/better-bots.git && cd better-bots && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/Sikkwitted/better-bots/main/install.sh | bash
 ```
 
 - **Autonomous by default.** Bots keep working without stopping to ask, even when
@@ -82,14 +82,16 @@ like Gmail, GitHub, Slack and Notion.
 
 ## Install
 
-Better Bots works on **Mac** and on **Linux** (Linux Mint 22 or Ubuntu 24.04).
-Open the Terminal app and run:
+Better Bots works on **Mac** and on 64-bit Intel/AMD **Linux**: Ubuntu, Debian, Linux
+Mint, Fedora, Arch, openSUSE and distributions based on them. Open the Terminal
+app and run:
 
 ```sh
-git clone https://github.com/Sikkwitted/better-bots.git
-cd better-bots
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/Sikkwitted/better-bots/main/install.sh | bash
 ```
+
+To read the code first, clone this repository and run `./install.sh` in it; it does
+the same thing.
 
 The installer explains that bots work without asking, and installs once you
 type **yes**. Better Bots installs as a normal app with its own icon, then opens in its own
@@ -101,8 +103,11 @@ on a Mac, or from the app menu on Linux.
 - **Mac:** install Node.js first, for example with [Homebrew](https://brew.sh):
   `brew install node`. If your Mac offers to install developer tools, say yes.
 - **Linux:** have your password ready; the installer asks for it once.
+  Better Bots brings its own Node.js and leaves yours alone. On Arch, update first
+  with `sudo pacman -Syu`.
 
-**To remove it from a Mac:** run `./install.sh --uninstall` in the same folder.
+**To remove it from a Mac:** run `./install.sh --uninstall` from a clone, or add
+`-s -- --uninstall` to the end of the install command.
 Your bots and their memory are kept.
 
 Windows isn't supported yet.

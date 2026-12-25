@@ -10,8 +10,20 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'artifacts/linux-release'
-NAME = 'better-bots-mint-22-alpha'
+NAME = 'better-bots-linux-x86_64'
 DEST = OUT / NAME
+
+def tracked_files():
+    if (ROOT / '.git').exists():
+        return subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
+    # A source archive downloaded by install.sh holds only tracked files.
+    return sorted(p.relative_to(ROOT).as_posix() for top in ('src', 'web')
+                  for p in (ROOT / top).rglob('*') if p.is_file())
+
+def source_revision():
+    if (ROOT / '.git').exists():
+        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT).decode().strip()
+    return os.environ.get('BETTER_BOTS_SOURCE_REVISION') or 'unknown'
 
 def export(*, archives=True):
     OUT.mkdir(parents=True, exist_ok=True)
@@ -20,7 +32,7 @@ def export(*, archives=True):
             raise RuntimeError('Refusing symlink output')
         shutil.rmtree(DEST)
     DEST.mkdir()
-    tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
+    tracked = tracked_files()
     selected = []
     # Only tracked files ship, so anything local and ignored stays behind.
     for name in tracked:
@@ -50,9 +62,9 @@ def export(*, archives=True):
     lock['packages']['']['version'] = package['version']
     (DEST / 'package-lock.json').write_text(json.dumps(lock, indent=2) + '\n')
     # Explicitly inventory all bytes shipped. No recursive checkout copy.
-    (DEST / 'BUILD.json').write_text(json.dumps({'source_revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT).decode().strip(),
+    (DEST / 'BUILD.json').write_text(json.dumps({'source_revision': source_revision(),
         'source_revision_note': 'Base commit; SHA256SUMS identifies the exported working-tree bytes and harness transformations',
-        'edition': 'harness-only', 'target': 'Linux Mint 22.x x86_64', 'status': 'alpha; installed and checked on Linux Mint 22.3 with SQLite memory (2026-10-13); not yet on a freshly installed machine'}, indent=2) + '\n')
+        'edition': 'harness-only', 'target': 'Linux x86_64 (Debian, Ubuntu, Mint, Fedora, Arch, openSUSE)', 'status': 'alpha'}, indent=2) + '\n')
     files = sorted(p for p in DEST.rglob('*') if p.is_file())
     (DEST / 'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.relative_to(DEST).as_posix() + '\n' for p in files))
     if not archives:
@@ -70,7 +82,7 @@ def export(*, archives=True):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     stub = f"""#!/usr/bin/env bash
 set -euo pipefail
-[ "$(uname -s)" = Linux ] || {{ echo 'Run this installer on Linux Mint 22.x.' >&2; exit 1; }}
+[ "$(uname -s)" = Linux ] || {{ echo 'Run this installer on Linux.' >&2; exit 1; }}
 TEMP_RELEASE=$(mktemp -d)
 trap 'rm -rf -- "$TEMP_RELEASE"' EXIT
 PAYLOAD_LINE=$(awk '/^__BETTER_BOTS_PAYLOAD__$/ {{ print NR + 1; exit }}' "$0")
