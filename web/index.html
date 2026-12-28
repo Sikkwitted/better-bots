@@ -15,6 +15,10 @@
   <aside class="rail rail-left">
     <button class="rail-toggle" data-rail="left" title="Collapse the roster" aria-label="Collapse the roster">‹‹</button>
     <div class="brand"><strong>Better Bots</strong><small id="brand-version"></small><button id="open-app-settings" class="ghost" title="Plugins, AI providers and API keys, permissions">⚙ App settings</button></div>
+    <div class="rail-main">
+      <button id="open-today" type="button" class="ghost" aria-controls="today-panel" aria-expanded="false">Today</button>
+      <button id="new-team" type="button" class="primary" aria-controls="start-panel" aria-expanded="false">New team</button>
+    </div>
     <header class="rail-head" id="pinned-head" hidden><h1>Pinned</h1></header>
     <ul id="pinned-list" class="list" hidden></ul>
     <header class="rail-head">
@@ -176,6 +180,12 @@
       <p class="jobs-note">Dispatch count means queued runs, not successful completions. Removing a routine stops future scheduling; already queued or active runs are unaffected.</p>
     </section>
 
+    <!-- What finished, what needs you, what runs next. Filled in by today.js. -->
+    <section id="today-panel" class="today-panel" hidden aria-labelledby="today-title"></section>
+
+    <!-- One sentence builds a team. Filled in by start-panel.js. -->
+    <section id="start-panel" class="start-panel" hidden aria-labelledby="start-title"></section>
+
     <div id="transcript" class="transcript">
       <div id="transcript-content" class="transcript-content">
         <div class="empty">
@@ -205,7 +215,7 @@
       <div id="attachment-previews" class="attachment-previews" hidden aria-live="polite"></div>
       <div class="composer-row">
         <input id="image-picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-        <button id="attach-images" type="button" class="ghost attach-images" aria-label="Attach images" title="Attach up to four images">＋</button>
+        <button id="attach-images" type="button" class="ghost attach-images" aria-label="Attach images" title="Attach up to four images">+</button>
         <textarea id="input" rows="1" placeholder="Ask the bot to do something…" disabled></textarea>
         <button id="stop-agent" type="button" class="stop-agent" disabled>■ Stop</button>
         <button type="submit" class="primary" disabled>Send</button>

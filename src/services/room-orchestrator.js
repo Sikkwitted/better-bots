@@ -21,6 +21,9 @@ export const ROOM_LIMITS = {
 
 const PASS_TOKEN = '(pass)';
 
+/** The only tools a room turn can ever be given: they look, and change nothing. */
+export const ROOM_TOOLS = ['WebReadPublic', 'SandboxReadFile', 'SandboxReadPDF'];
+
 export class RoomOrchestrator {
   constructor({ dir, clock, audit, registry, transcripts, limits = ROOM_LIMITS }) {
     this.clock = clock;
@@ -38,7 +41,7 @@ export class RoomOrchestrator {
    * later verifier never sees the deliberation), `room` (the room keeps its own
    * history; no member's desk memory gets it), or `none`.
    */
-  create({ member_ids, purpose, id = null, memory = 'members' }) {
+  create({ member_ids, purpose, id = null, memory = 'members', wake_for = [], tools = [] }) {
     if (!ROOM_MEMORY.includes(memory)) throw new HostError('bad_room_memory', `memory must be one of ${ROOM_MEMORY.join(', ')}`);
     if (member_ids.length > this.limits.MAX_MEMBERS) {
       throw new HostError(
@@ -46,12 +49,19 @@ export class RoomOrchestrator {
         `a room holds at most ${this.limits.MAX_MEMBERS} members; got ${member_ids.length}`,
       );
     }
-    for (const memberId of member_ids) this.registry.get(memberId);
+    const unsafe = tools.filter((name) => !ROOM_TOOLS.includes(name));
+    if (unsafe.length) throw new HostError('bad_room_tools', `a room may only read: ${unsafe.join(', ')} not allowed`);
+    for (const agentId of [...member_ids, ...wake_for]) this.registry.get(agentId);
     const room = {
       id: id ?? newId('room'),
       member_ids: [...member_ids],
       purpose,
       memory,
+      // A bot's post normally waits for the person to start the discussion. These
+      // bots may start it themselves: a checker room has to work overnight.
+      ...(wake_for.length ? { wake_for: [...wake_for] } : {}),
+      // Rooms talk; a checker room may also look at what it is asked to check.
+      ...(tools.length ? { tools: [...tools] } : {}),
       epoch: 1,
       created_at: this.clock.iso(),
     };
@@ -59,7 +69,7 @@ export class RoomOrchestrator {
       state.rooms[room.id] = room;
       return state;
     });
-    this.audit.record('room.created', { room_id: room.id, member_ids, purpose });
+    this.audit.record('room.created', { room_id: room.id, member_ids, purpose, ...(wake_for.length ? { wake_for } : {}), ...(tools.length ? { tools } : {}) });
     return room;
   }
 

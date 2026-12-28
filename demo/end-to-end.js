@@ -102,6 +102,9 @@ const script = (ctx) => {
   return [{ type: 'text', text: 'Acknowledged.' }];
 };
 
+// The demo is scripted, so it needs no real screens. Starting them would leave virtual
+// displays running afterwards and collide with an installed copy's bots.
+process.env.BETTER_BOTS_DESKTOP = 'placeholder';
 host = new Host({ dir, adapter: new ScriptedAdapter(script), clock: systemClock, window_count: 3 });
 
 const research = host.registry.create({ id: 'agt_research', profile: { name: 'Research', role: 'Finds evidence', avatar_color: '#10b981' } });
@@ -177,3 +180,4 @@ for (const r of answer.remaining_risks) console.log(`   Risk        ${r}`);
 console.log('\n\x1b[1mWhat the host recorded\x1b[0m');
 console.log(`   ${host.audit.all().length} audit events, ${host.scheduler.runHistory().filter((r) => r.event === 'finished').length} finished runs, ${host.messages.allEnvelopes().length} messages, ${host.memory.factsIn('project', 'default').length} project facts.`);
 console.log(`   Nothing above lives in a prompt. Reopen ${path.relative(process.cwd(), dir)} and it is all still there.`);
+await host.close();

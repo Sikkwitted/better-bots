@@ -8,6 +8,8 @@ import { createWorkflowPanel } from './workflows.js';
 
 import { avatarImage, normalizeShape, normalizeStyle, normalizeColor, normalizeHair, hairOptions, COLORS, SHAPE_NAMES, STYLES, HAIRS } from './avatar.js';
 import { encodeModelChoice, decodeModelChoice, modelOptions, modelLabel, modelCatalogStatus, createModelCatalog, providerStatus } from './model-picker.js';
+import { createTodayPanel, hasToday } from './today.js';
+import { createStartPanel } from './start-panel.js';
 import { ImageAttachmentDraft, captureComposerSubmission, requestForSubmission, restoreFailedText, attachmentQueueNote, renderAttachmentGallery } from './image-attachments.js';
 import { createJobsPanel } from './jobs.js';
 import { reasoningOptions, EFFORT_LABELS } from './reasoning.js';
@@ -39,6 +41,7 @@ async function api(method, route, body) {
   if (!res.ok) {
     const error = new Error(data.message || data.error || `${res.status}`);
     error.status = res.status;
+    error.code = data.error;
     throw error;
   }
   return data;
@@ -122,11 +125,59 @@ const jobs = createJobsPanel({
     $('#open-jobs').setAttribute('aria-expanded', String(visible && !!agentId));
     $('#transcript').hidden = visible;
     $('#composer').hidden = visible;
-    if (visible) { closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    if (visible) { startPanel.close(); todayPanel.close(); $('#transcript').hidden = true; $('#composer').hidden = true; closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
     else { renderHead(); if (returnFocus && !agentId) showPane('agents'); }
   },
 });
+const startPanel = createStartPanel({
+  panel: $('#start-panel'), api, face: agentFace,
+  onVisibility(visible) {
+    $('#new-team').setAttribute('aria-expanded', String(visible));
+    if (visible) { jobs.close(false); todayPanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    $('#transcript').hidden = visible;
+    $('#composer').hidden = visible;
+  },
+  onStarted: async (team) => {
+    await refresh();
+    select('agent', team.lead_id);
+    banner(`${team.desk} is working on it`);
+  },
+  onBuildOne() {
+    showPane('agents');
+    if ($('#agent-form').hidden) $('#new-agent').click();
+  },
+  onConnect: () => $('#connect-provider').click(),
+});
+// Whether this tab was showing Today, so a reload can return to it.
+const todayView = {
+  read() { try { return sessionStorage.getItem('better-bots-view') === 'today'; } catch { return false; } },
+  save(open) { try { sessionStorage.setItem('better-bots-view', open ? 'today' : 'chat'); } catch { /* storage is off: a reload shows the chat */ } },
+};
+const todayPanel = createTodayPanel({
+  panel: $('#today-panel'), api, face: agentFace, getAgent: agentById,
+  describeApproval: (request, name) => describeRequest(request, name).headline,
+  onVisibility(visible) {
+    todayView.save(visible);
+    $('#open-today').setAttribute('aria-expanded', String(visible));
+    if (visible) { jobs.close(false); startPanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    $('#transcript').hidden = visible;
+    $('#composer').hidden = visible;
+  },
+  onOpenAgent: (id) => { if (agentById(id)) select('agent', id); },
+  // The card with the evidence and the buttons already exists; bring the person to it.
+  onReview(item) {
+    if (layout.right === 'collapsed') { layout.right = 'open'; saveLayout(); applyRails(); }
+    showPane('activity');
+    const card = $(`#approvals [data-need-id="${CSS.escape(item.id)}"]`);
+    (card ?? $('#approvals')).scrollIntoView({ block: 'start' });
+    card?.querySelector('button')?.focus({ preventScroll: true });
+  },
+  onRoutines: () => jobs.open(null, $('#open-today')),
+});
+const showToday = () => todayPanel.open().catch((error) => banner(`Could not load Today: ${error.message}`, true));
 const confirmDiscardSettings = () => !agentSettingsDirty() || confirm('Discard unsaved bot settings?');
+$('#open-today').onclick = () => { if (todayPanel.isOpen) todayPanel.close(); else if (confirmDiscardSettings()) showToday(); };
+$('#new-team').onclick = () => { if (startPanel.isOpen) startPanel.close(); else if (confirmDiscardSettings()) startPanel.open(); };
 $('#all-jobs').onclick = (event) => { if (confirmDiscardSettings()) jobs.open(null, event.currentTarget); };
 $('#open-jobs').onclick = (event) => {
   if (state.selectedKind === 'agent' && state.selected && confirmDiscardSettings()) jobs.open(state.selected, event.currentTarget);
@@ -134,27 +185,11 @@ $('#open-jobs').onclick = (event) => {
 
 // ------------------------------------------------------------------- state ---
 
+// With no bots there is nothing to talk to yet, so the page opens on the one
+// question that gets something done.
 function showEmptyInstallation() {
-  const content = $('#transcript-content');
-  let title = $('#empty-title');
-  let description = $('#empty-description');
-  let create = $('#empty-create-agent');
-  if (!title || !description || !create) {
-    const empty = el('div', 'empty');
-    title = el('h2'); title.id = 'empty-title';
-    description = el('p'); description.id = 'empty-description';
-    create = el('button', 'primary', 'Create your first bot');
-    create.id = 'empty-create-agent'; create.type = 'button';
-    empty.append(title, description, create);
-    content.replaceChildren(empty);
-  }
-  title.textContent = 'Better Bots';
-  description.textContent = 'Create a bot, choose its model, then start a conversation. Connect an AI provider in App settings for live replies.';
-  create.hidden = false;
-  create.onclick = () => {
-    showPane('agents');
-    if ($('#agent-form').hidden) $('#new-agent').click();
-  };
+  $('#transcript-content').replaceChildren();
+  if (!startPanel.isOpen && $('#jobs-panel').hidden && !startPanel.dismissed) startPanel.open();
 }
 
 let refreshSerial = 0;
@@ -200,6 +235,7 @@ async function refresh(reconcileJobs = true) {
   renderPermissions();
   renderHead();
   renderComposer();
+  todayPanel.refresh().catch(() => { /* the next refresh tries again */ });
   // Reasoning deltas do not emit audit events. Poll the conversation as well
   // as status so the in-flight reasoning remains visible before the answer.
   clearTimeout(liveTick);
@@ -1307,6 +1343,8 @@ function select(kind, id) {
     closeSettings(); closeMemory();
   }
   jobs.close(false);
+  startPanel.close();
+  todayPanel.close();
   state.selectedKind = kind;
   state.selected = id;
   renderAgents();
@@ -2014,6 +2052,7 @@ function renderApprovals() {
   }
   for (const item of state.reconciliation ?? []) {
     const card = el('div', 'card blocked');
+    card.dataset.needId = item.id;
     const memory = item.kind === 'memory';
     card.append(el('h2', null, memory ? 'Memory save interrupted' : 'Task interrupted'));
     card.append(el('p', null, memory ? 'The app could not confirm whether this memory was saved. Dismiss this notice to leave it alone, or review the details before retrying.' : 'The app could not confirm whether this task finished. Review it before retrying to avoid repeating an action.'));
@@ -2038,6 +2077,7 @@ function renderApprovals() {
   for (const report of blocked) {
     const agent = agentById(report.agent_id);
     const card = el('div', 'card blocked');
+    card.dataset.needId = report.id;
     const publicRead = report.detail?.startsWith('WebReadPublic (');
     card.append(el('h2', null, publicRead ? `${agent?.name ?? report.agent_id} couldn’t read a public page` : `${agent?.name ?? report.agent_id} is stuck: ${report.reason.replace(/_/g, ' ')}`));
     card.append(el('p', null, report.detail));
@@ -2066,6 +2106,7 @@ function renderApprovals() {
     const agent = agentById(request.agent_id);
     const card = el('div', 'card approval-card');
     card.dataset.requestId = request.id;
+    card.dataset.needId = request.id;
     const coordination = request.action.startsWith('coordination.');
     const words = describeRequest(request, agent?.name ?? 'This bot');
     const head = el('h2', null, words.headline);
@@ -3409,7 +3450,17 @@ stream.onopen = () => {
     .then(() => { $('#banner').hidden = true; }).finally(() => { reconnecting = null; });
 };
 
-if (state.agents.length) select('agent', state.agents[0].id);
+if (state.agents.length) {
+  select('agent', state.agents[0].id);
+  // Opening the app starts on Today when it has something to say. A reload goes back
+  // to whatever was on screen, and a bot already at work keeps its conversation.
+  const reloaded = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+  const wasToday = todayView.read();
+  if (!reloaded || wasToday) api('GET', '/api/today').then((today) => {
+    const idle = !startPanel.isOpen && $('#jobs-panel').hidden && $('#settings-form').hidden && $('#memory-panel').hidden && !$('#input').value;
+    if (idle && (reloaded || (hasToday(today) && !today.working.includes(state.selected)))) return showToday();
+  }).catch(() => { /* the conversation is already there */ });
+}
 
 function fmtTokens(n) {
   return n >= 1_000_000 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);

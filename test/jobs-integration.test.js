@@ -10,16 +10,18 @@ function refreshHarness() {
   const snapshots = [];
   const state = { agents: [], rooms: [], approvals: [], automations: [], selectedKind: 'agent', selected: null };
   const jobs = { revision: 0, items: [], update(data, expected) { if (expected !== this.revision) return false; this.revision++; this.items = data.automations; snapshots.push(data); return true; } };
-  const context = vm.createContext({ withApprovalStatus, state, jobs, api: (...args) => { calls.push(args); return new Promise((resolve, reject) => { requests.push(resolve); failures.push(reject); }); }, $: () => ({}), clearTimeout() {}, setTimeout() {}, renderAgents() {}, renderRooms() {}, renderApprovals() {}, renderPermissions() {}, renderHead() {}, renderComposer() {}, showAutonomyNotice() {} });
+  const today = { refreshes: 0, async refresh() { this.refreshes++; } };
+  const context = vm.createContext({ withApprovalStatus, state, jobs, todayPanel: today, api: (...args) => { calls.push(args); return new Promise((resolve, reject) => { requests.push(resolve); failures.push(reject); }); }, $: () => ({}), clearTimeout() {}, setTimeout() {}, renderAgents() {}, renderRooms() {}, renderApprovals() {}, renderPermissions() {}, renderHead() {}, renderComposer() {}, showAutonomyNotice() {} });
   vm.runInContext(source.slice(source.indexOf('// ------------------------------------------------------------------- state ---'), source.indexOf('function agentById')), context);
   const data = (name) => ({ agents: [{ id: 'a', name }], rooms: [], pending_approvals: [], automations: [{ id: name }], live: false });
-  return { requests, failures, calls, snapshots, state, jobs, data, context, refresh: () => vm.runInContext('refresh()', context) };
+  return { requests, failures, calls, snapshots, state, jobs, today, data, context, refresh: () => vm.runInContext('refresh()', context) };
 }
 
 test('state refresh publishes automations to Jobs without another execution request', async () => {
   const h = refreshHarness(); const pending = h.refresh(); h.requests[0](h.data('fresh')); await pending;
   assert.equal(h.state.automations[0]?.id, 'fresh');
   assert.equal(h.snapshots.length, 1);
+  assert.equal(h.today.refreshes, 1, 'an open Today screen follows along');
 });
 
 test('out-of-order state replies cannot restore stale jobs or agents', async () => {
@@ -95,7 +97,9 @@ test('both Jobs entry points share one panel and restore the original three-pane
   const nodes = new Map();
   const $ = (id) => { if (!nodes.has(id)) nodes.set(id, { hidden: false, setAttribute(k, v) { this[k] = v; } }); return nodes.get(id); };
   let options; const opened = []; const panes = []; let dirty = false; let answer = true;
-  const context = vm.createContext({ agentSettingsDirty: () => dirty, confirm: () => answer, $, state: { agents: [], selectedKind: 'agent', selected: 'a' }, api() {}, createJobsPanel(config) { options = config; return { open: (...args) => opened.push(args) }; }, closeSettings() {}, closeMemory() {}, renderHead() {}, showPane: (name) => panes.push(name) });
+  const start = { isOpen: true, close() { this.isOpen = false; } };
+  const today = { isOpen: true, close() { this.isOpen = false; } };
+  const context = vm.createContext({ agentSettingsDirty: () => dirty, confirm: () => answer, $, state: { agents: [], selectedKind: 'agent', selected: 'a' }, api() {}, agentFace() {}, createStartPanel: () => start, agentById() {}, createTodayPanel: () => today, createJobsPanel(config) { options = config; return { open: (...args) => opened.push(args) }; }, closeSettings() {}, closeMemory() {}, renderHead() {}, showPane: (name) => panes.push(name) });
   vm.runInContext(source.slice(source.indexOf('// -------------------------------------------------------------------- jobs ---'), source.indexOf('// ------------------------------------------------------------------- state ---')), context);
   $('#all-jobs').onclick({ currentTarget: $('#all-jobs') }); $('#open-jobs').onclick({ currentTarget: $('#open-jobs') });
   assert.deepEqual(opened.map(([id]) => id), [null, 'a']);
@@ -106,6 +110,8 @@ test('both Jobs entry points share one panel and restore the original three-pane
   dirty = false;
   options.onVisibilityChange(true, null);
   assert.equal($('#transcript').hidden, true); assert.equal($('#composer').hidden, true); assert.equal(panes.at(-1), 'chat');
+  assert.equal(start.isOpen, false, 'opening Jobs closes the new-team screen, which uses the same space');
+  assert.equal(today.isOpen, false, 'and Today');
   options.onVisibilityChange(false, null, true);
   assert.equal($('#transcript').hidden, false); assert.equal($('#all-jobs')['aria-expanded'], 'false'); assert.equal(panes.at(-1), 'agents');
 });

@@ -47,6 +47,8 @@ import { buildContext, renderMessages, renderRoomMessages } from './context.js';
 // rather than silently declared complete (see #continueIfPaused), with the pause
 // visible in the chat. Whole-task ceiling: 60 × 11 = 660 steps, then it must report.
 export const MAX_MODEL_STEPS = 60;
+/** Looks a checker may take before it must give its verdict. */
+const MAX_ROOM_STEPS = 12;
 export const MAX_CONTINUATIONS = 10;
 
 // A provider that is rate limiting, overloaded, or drops the connection usually
@@ -341,7 +343,7 @@ export class Host {
   // ----------------------------------------------------------------- requests
 
   /** A person's request to one agent. The user lane is the highest-priority lane. */
-  userRequest({ agent_id, text = '', attachments = [], authorized_recipients = [] }) {
+  userRequest({ agent_id, text = '', title = null, attachments = [], authorized_recipients = [] }) {
     // Validate before writing anything: an unknown agent must not leave a
     // phantom transcript behind.
     for (const id of authorized_recipients) this.registry.get(id);
@@ -349,7 +351,7 @@ export class Host {
     const images = this.attachments.resolve(attachments);
     const entry = this.transcripts.append('agent', agent.id, { kind: 'user_message', text, ...(images.length ? { attachments: images } : {}) });
     return this.scheduler.enqueue({
-      agent_id: agent.id, lane: 'user', payload: { kind: 'user_request', text, authorized_recipients, ...(images.length ? { attachments: images, user_message_id: entry.id } : {}) },
+      agent_id: agent.id, lane: 'user', payload: { kind: 'user_request', text, ...(title ? { title } : {}), authorized_recipients, ...(images.length ? { attachments: images, user_message_id: entry.id } : {}) },
     });
   }
 
@@ -655,7 +657,8 @@ export class Host {
    */
   deliverPeerMessage(input) {
     if (this.scheduler.isAutomationCancelled(input.automation_id)) throw new HostError('automation_cancelled', 'automation has been cancelled');
-    const ack = this.messages.send({ ...input, attachments: this.attachments.resolve(input.attachments) });
+    const wake_room = Boolean(input.wake_room) || (this.rooms.has(input.target_id) && Boolean(this.rooms.get(input.target_id).wake_for?.includes(input.sender_id)));
+    const ack = this.messages.send({ ...input, wake_room, attachments: this.attachments.resolve(input.attachments) });
     if (ack.duplicate) return ack;
 
     const envelope = this.messages.get(ack.message_id);
@@ -718,8 +721,8 @@ export class Host {
 
   // -------------------------------------------------------------------- rooms
 
-  createRoom({ member_ids, purpose, memory = 'members' }) {
-    return this.rooms.create({ member_ids, purpose, memory });
+  createRoom({ member_ids, purpose, memory = 'members', wake_for = [], tools = [] }) {
+    return this.rooms.create({ member_ids, purpose, memory, wake_for, tools });
   }
 
   async startRoomDiscussion(roomId) {
@@ -867,34 +870,56 @@ export class Host {
       return;
     }
     const agent = this.registry.get(run.agent_id);
+    const allowed = this.rooms.get(room_id).tools ?? [];
+    const tools = allowed.length ? this.tools.describeFor(agent).filter((tool) => allowed.includes(tool.name)) : [];
     const rendered = renderRoomMessages({
       agent, ctx, workflows: this.workflows, imageStore: this.attachments,
-      today: this.clock.iso().slice(0, 10), nameOf: (id) => id === 'host' ? 'host' : this.#nameOf(id),
+      today: this.clock.iso().slice(0, 10), nameOf: (id) => id === 'host' ? 'host' : this.#nameOf(id), can_read: tools.length > 0,
     });
     this.scheduler.checkpoint(run, 'execution_started');
-    const replies = [];
+    let replies = [];
+    let messages = rendered.messages;
     const usageRecords = new Map();
-    recordUsage(usageRecords, run.id, { provenance: 'unknown' });
     try {
-      for await (const event of this.adapter.stream(rendered.messages, [], {
-        agent_id: agent.id, run_id: run.id, system: rendered.system, payload: run.payload,
-        signal: signal.native,
-        model: agent.profile.model ?? undefined, provider: agent.profile.model_provider ?? undefined,
-        reasoning_effort: agent.profile.reasoning_effort ?? undefined,
-      })) {
-        if (!current()) break;
-        if (event.type === 'text' && event.text) replies.push(event.text);
-        if (event.type === 'usage' && event.usage?.call) {
-          const callId = event.usage.call_id ?? run.id;
-          if (callId !== run.id) usageRecords.delete(run.id);
-          recordUsage(usageRecords, callId, event.usage);
-          run.usage = totalUsage(usageRecords.values());
-          this.scheduler.save(run);
+      for (let step = 0; step < MAX_ROOM_STEPS; step += 1) {
+        const fallbackCallId = step ? `${run.id}:${step}` : run.id;
+        recordUsage(usageRecords, fallbackCallId, { provenance: 'unknown' });
+        const calls = [];
+        let outputItems = null;
+        replies = []; // only the last message is the contribution; the rest was working out loud
+        for await (const event of this.adapter.stream(messages, step < MAX_ROOM_STEPS - 1 ? tools : [], {
+          agent_id: agent.id, run_id: run.id, system: rendered.system, payload: run.payload,
+          signal: signal.native,
+          model: agent.profile.model ?? undefined, provider: agent.profile.model_provider ?? undefined,
+          reasoning_effort: agent.profile.reasoning_effort ?? undefined,
+        })) {
+          if (!current()) break;
+          if (event.type === 'text' && event.text) replies.push(event.text);
+          if (event.type === 'tool_call' && tools.length) calls.push(this.adapter.normalizeToolCall(event));
+          if (event.type === 'output_items') outputItems = event.items;
+          if (event.type === 'usage' && event.usage?.call) {
+            const callId = event.usage.call_id ?? fallbackCallId;
+            if (callId !== fallbackCallId) usageRecords.delete(fallbackCallId);
+            recordUsage(usageRecords, callId, event.usage);
+            run.usage = totalUsage(usageRecords.values());
+            this.scheduler.save(run);
+          }
         }
+        if (!calls.length || !current()) break;
+        const results = [];
+        for (const call of calls) {
+          if (!current()) break;
+          const record = allowed.includes(call.name)
+            ? await this.#executeTool({ agent, call, run: { ...run, signal }, scopeId: run.id })
+            : { result: { ok: false, error: 'tool_not_available', message: 'This room can only read.' } };
+          results.push({ call_id: call.id, name: call.name, output: record.result });
+        }
+        messages = [...messages, { role: 'assistant', content: replies.join('\n'), tool_calls: calls, ...(outputItems ? { output_items: outputItems } : {}) }, { role: 'tool_results', results }];
       }
     } catch (err) {
       if (current()) throw err;
     } finally {
+      if (tools.length) this.permissions.retireScope(run.id);
       run.usage = totalUsage(usageRecords.values());
       this.scheduler.save(run);
       this.audit.record('run.usage', { run_id: run.id, agent_id: agent.id, lane: run.lane, ...run.usage });
@@ -945,6 +970,9 @@ export class Host {
         })),
         chain_depth: Math.max(...delivered.map((m) => m.chain_depth ?? 0)),
       };
+      // Tools read the depth from the run. Without it every reply restarts the count
+      // at one, and two bots can answer each other without end.
+      run.payload = { ...run.payload, chain_depth: payload.chain_depth };
     }
 
     const context = await buildContext({
@@ -1446,14 +1474,16 @@ export class Host {
   }
 
   async drain() {
+    let finished;
     do {
       // Independent rooms must start even while another agent waits for approval.
       this.#wakeRooms();
       await this.scheduler.drain();
       this.#wakeRooms();
+      finished = this.roomTasks.size;
       await Promise.all([...this.roomTasks.values()]);
-    } while (this.roomTasks.size || this.#wakeRooms());
-
+      // A room that just finished may have queued its answer for whoever asked.
+    } while (finished || this.roomTasks.size || this.#wakeRooms());
   }
 
   /** Stops what the host started on this machine: the monitors. State stays on disk. */

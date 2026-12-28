@@ -4,6 +4,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {protectedHostPath} from './computer-tools.js';
+import { workspacePath } from './computer-tools.js';
 const exec = promisify(execFile);
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_TEXT = 60000;
@@ -24,7 +25,7 @@ export function pdfTools({workspace, dataDir = null}) {
         const root=fs.realpathSync(workspace);
         if(scope==='host'&&!path.isAbsolute(input.path)) return {ok:false,error:'absolute_path_required'};
         if(scope==='host'&&protectedHostPath({dataDir,workspace},input.path)) return {ok:false,error:'host_data_protected',message:'That path is inside Better Bots’ own data folder. Host-machine tools cannot read it.'};
-        const file=fs.realpathSync(scope==='sandbox'?path.resolve(root,input.path):input.path);
+        const file=fs.realpathSync(scope==='sandbox'?path.resolve(root,workspacePath(input.path)):input.path);
         if(scope==='sandbox'&&!within(root,file)) return {ok:false,error:'outside_workspace'};
         fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK); // O_NONBLOCK: a FIFO must fail the isFile check, not freeze the host
         if(scope==='sandbox'&&process.platform==='linux'&&!within(root,fs.realpathSync(`/proc/self/fd/${fd}`))) return {ok:false,error:'outside_workspace'};

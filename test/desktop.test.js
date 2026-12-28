@@ -127,6 +127,9 @@ test('releasing a window hands the monitor back to the backend', async () => {
 });
 
 test('the Xvfb backend spawns exactly the expected processes and screenshots after every action', async () => {
+  // The processes are fake but the display check is real: stay off the low displays
+  // that an installed copy's bots are using on this machine.
+  const index = 7;
   const spawned = [];
   const executed = [];
   const fakeChild = () => ({ on() {}, kill() { spawned.push('kill'); } });
@@ -139,26 +142,26 @@ test('the Xvfb backend spawns exactly the expected processes and screenshots aft
     ssh_target: 'alex@vps',
     probe: async () => true,
   });
-  const monitor = await backend.ensureMonitor(1);
+  const monitor = await backend.ensureMonitor(index);
   assert.equal(monitor.real, true);
-  assert.equal(monitor.vnc_url, 'vnc://127.0.0.1:5901');
-  assert.match(monitor.view, /5901/);
+  assert.equal(monitor.vnc_url, 'vnc://127.0.0.1:5907');
+  assert.match(monitor.view, /5907/);
   assert.deepEqual(spawned.map((s) => s[0]), ['Xvfb', '/test/bwrap', '/test/bwrap', 'x11vnc']);
-  assert.ok(spawned[0].includes(':11') && spawned[0].includes('1280x800x24'));
-  assert.ok(spawned[3].includes('-localhost') && spawned[3].includes('5901'));
+  assert.ok(spawned[0].includes(':17') && spawned[0].includes('1280x800x24'));
+  assert.ok(spawned[3].includes('-localhost') && spawned[3].includes('5907'));
 
-  const outcome = await backend.perform(1, 'open_url', { url: 'https://example.com' });
+  const outcome = await backend.perform(index, 'open_url', { url: 'https://example.com' });
   assert.equal(outcome.performed, true);
-  assert.match(outcome.screenshot, /^window-1-\d+\.png$/);
+  assert.match(outcome.screenshot, /^window-7-\d+\.png$/);
   assert.equal(spawned.at(-1)[0], '/test/bwrap');
   assert.ok(spawned.at(-1).includes('--no-remote'));
   assert.deepEqual(spawned.at(-1).slice(-2), ['--new-window', 'https://example.com/']);
   assert.equal(executed.at(-1)[0], 'scrot');
 
-  await backend.perform(1, 'click', { x: 5, y: 6 });
+  await backend.perform(index, 'click', { x: 5, y: 6 });
   assert.deepEqual(executed.at(-2), ['xdotool', 'mousemove', '5', '6', 'click', '1']);
-  await assert.rejects(backend.perform(1, 'open_url', { url: 'file:///etc/passwd' }), /http or https/);
-  await assert.rejects(backend.perform(1, 'dance'), /unknown screen action/);
+  await assert.rejects(backend.perform(index, 'open_url', { url: 'file:///etc/passwd' }), /http or https/);
+  await assert.rejects(backend.perform(index, 'dance'), /unknown screen action/);
   assert.equal(path.basename(backend.shots), 'shots');
   await backend.shutdown();
   assert.ok(spawned.filter((s) => s === 'kill').length >= 3);

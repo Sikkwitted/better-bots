@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeHost, say } from './helpers.js';
+import { makeHost, say, call } from './helpers.js';
 import { MAX_TEXT_CHARS, MAX_ATTACHMENTS, MAX_CHAIN_DEPTH, PRIORITY_RATE_LIMIT } from '../src/services/message-service.js';
 
 // Peer messaging reliability: delivery survives restart, IDs deduplicate, and
@@ -168,4 +168,18 @@ test('a wake for several queued messages happens once, not once per message', as
   const wakes = host.scheduler.runHistory().filter((r) => r.agent_id === 'agt_b' && r.lane === 'agent' && r.event === 'started');
   assert.equal(wakes.length, 1);
   assert.equal(host.transcripts.all('agent', 'agt_b').filter((e) => e.kind === 'peer_message_in').length, 5);
+});
+
+test('two bots answering each other through the real tool are stopped by the host', async () => {
+  let turns = 0;
+  const { host } = makeHost({ script: (ctx) => {
+    if (++turns > 40) throw new Error('runaway');
+    return [call('SendToAgent', { target_id: ctx.agent_id === 'agt_a' ? 'agt_b' : 'agt_a', message: `over to you ${turns}` })];
+  } });
+  host.registry.create({ id: 'agt_a', profile: { name: 'A' } });
+  host.registry.create({ id: 'agt_b', profile: { name: 'B' } });
+  host.userRequest({ agent_id: 'agt_a', text: 'go' });
+  await host.drain();
+  assert.equal(host.messages.allEnvelopes().length, MAX_CHAIN_DEPTH, 'exactly the allowed depth, then silence');
+  assert.ok(host.audit.where((e) => e.type === 'message.chain_depth_exceeded').length >= 1);
 });

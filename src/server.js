@@ -21,6 +21,8 @@ import { ModelCatalog } from './services/model-catalog.js';
 import { ProviderStore } from './services/provider-store.js';
 import { HostError } from './core/util.js';
 import { checkedHealthSnapshot, startHealthNotifier } from './core/health.js';
+import { buildToday } from './services/today.js';
+import { TeamPlanner } from './services/team-planner.js';
 import { startAutomationTicker } from './services/automation-ticker.js';
 
 // The interface layer: it accepts requests and shows activity, chats, tools,
@@ -122,6 +124,7 @@ export function createServer({ host, live, token = null,
   subscriptionLogin = null }) {
   const startedAt = Date.now();
   const watchers = new Set();
+  const planner = new TeamPlanner({ host, catalog, defaults: () => ({ allowed_tools: safeTools(host) }) });
   const stopThoughts = host.scheduler.subscribeThought(event => {
     for (const res of watchers) {
       if (res.writableLength > 1024 * 1024) { res.destroy(); watchers.delete(res); continue; }
@@ -380,7 +383,7 @@ export function createServer({ host, live, token = null,
         desk: cleanDesk(body.desk),
         // New bots are safe by default: no host-machine tools unless chosen.
         allowed_tools: body.allowed_tools === undefined
-          ? [...host.tools.tools.values()].filter((tool) => !reachesHost(tool)).map((tool) => tool.name)
+          ? safeTools(host)
           : cleanAllowedTools(body.allowed_tools),
       },
     }),
@@ -477,6 +480,20 @@ export function createServer({ host, live, token = null,
         text: `Correction from the user (${host.clock.iso().slice(0, 10)}): ${text}`,
       });
       return publicFact(fact);
+    },
+    // What finished, what needs the person, what runs next.
+    'GET /api/today': () => buildToday(host),
+
+    // One sentence becomes a proposed team; nothing exists until /start.
+    'GET /api/teams/models': () => (live === false ? { models: [], suggested: null } : planner.modelChoices()),
+    'POST /api/teams/plan': async (body) => {
+      if (!body.template_id && live === false) throw new HostError('no_provider', 'Connect an AI provider first, or pick a ready-made desk.');
+      return planner.propose({ request: body.request, template_id: body.template_id ?? null, timezone: body.timezone ? String(body.timezone) : 'UTC', ...await modelSelection(body) });
+    },
+    'POST /api/teams/start': (body) => {
+      const started = planner.start({ plan_id: body.plan_id, ...(body.cron === undefined ? {} : { cron: body.cron }) });
+      if (!started.already_started) void host.drain().catch(error => host.audit.record('run.dispatch_failed', { error: error.message }));
+      return started;
     },
     'GET /api/desks': () => ({ desks: host.listDesks() }),
     'PATCH /api/desks': body => {
@@ -752,6 +769,11 @@ function cleanDesk(desk) {
 /** Tools whose permission zone is the machine running the host, outside the sandbox. */
 function reachesHost(tool) {
   return typeof tool.permission?.action === 'string' && tool.permission.action.startsWith('local.');
+}
+
+/** What a new bot may use unless someone chooses otherwise: nothing that reaches this machine. */
+function safeTools(host) {
+  return [...host.tools.tools.values()].filter((tool) => !reachesHost(tool)).map((tool) => tool.name);
 }
 
 /** null means every tool; a list means only those tools (memory is always kept). */

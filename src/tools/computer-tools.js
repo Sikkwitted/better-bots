@@ -42,6 +42,13 @@ const MAX_LOCAL_READ_BYTES = 10 * 1024 * 1024;
 
 const DATA_DIR_REFUSAL = { ok: false, error: 'host_data_protected', message: 'That path is inside Better Bots’ own data folder, which holds keys and records. Host-machine tools cannot read or write it; use the shared workspace instead.' };
 
+/**
+ * A bot's shell shows its files under /work, so that is the path it repeats, in its
+ * own notes and to teammates. File tools take paths from the workspace root; both
+ * must name the same file. The file worker still refuses anything that climbs out.
+ */
+export const workspacePath = (given) => (typeof given === 'string' && given.startsWith('/work/') ? given.slice('/work/'.length) : given);
+
 // Shared replacements use compare-and-swap. Field patches compare only the
 // fields being changed, so independent writers preserve one another's work.
 export function sandboxTools({ workspace, files = new SharedFileService({ workspace }) }) {
@@ -51,7 +58,7 @@ export function sandboxTools({ workspace, files = new SharedFileService({ worksp
       side_effect: 'Reads sandbox state; reconciles an interrupted committed file transaction if necessary.',
       permission: { action: 'sandbox.read_file', target: (input) => input.path },
       input_schema: { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
-      handler: ({ agent, input }) => files.execute(agent.id, { ...input, action: 'read' }),
+      handler: ({ agent, input }) => files.execute(agent.id, { ...input, path: workspacePath(input.path), action: 'read' }),
     },
     {
       name: 'SandboxWriteFile',
@@ -62,7 +69,7 @@ export function sandboxTools({ workspace, files = new SharedFileService({ worksp
         path: { type: 'string' }, content: { type: 'string' }, expected_revision: { type: 'string' }, operation_id: { type: 'string' },
       } },
       handler: ({ agent, input }) => files.execute(agent.id, {
-        ...input, action: 'write', operation_id: input.operation_id ?? (input.path.startsWith(`agents/${agent.id}/`) ? randomUUID() : undefined),
+        ...input, path: workspacePath(input.path), action: 'write', operation_id: input.operation_id ?? (workspacePath(input.path).startsWith(`agents/${agent.id}/`) ? randomUUID() : undefined),
       }),
     },
     {
@@ -73,7 +80,7 @@ export function sandboxTools({ workspace, files = new SharedFileService({ worksp
       input_schema: { type: 'object', required: ['path', 'operation_id', 'changes'], properties: {
         path: { type: 'string' }, operation_id: { type: 'string' }, changes: { type: 'array' },
       } },
-      handler: ({ agent, input }) => files.execute(agent.id, { ...input, action: 'patch' }),
+      handler: ({ agent, input }) => files.execute(agent.id, { ...input, path: workspacePath(input.path), action: 'patch' }),
     },
   ];
 }
