@@ -159,4 +159,57 @@ class InstallerTests(unittest.TestCase):
         for value in ['line\nbreak','carriage\rreturn','null\0byte']:
             with self.assertRaises(ValueError): module.env_value(value)
 
+    # Runs the real update and its real way back on a pretend computer: only systemd, npm,
+    # the health check and file ownership are stand-ins.
+    PRETEND = """
+        T="$1"; APP_DIR=$T/app; STATE_DIR=$T/state; UNIT=$T/unit; PREVIOUS_DIR=$T/previous; NODE_DIR=$T/node; ROOT=$T/package; WORK_DIR=$T/work; BACKUP=better-bots-backup
+        sleep() { :; }; seq() { echo 1; }; relabel() { :; }; chown() { :; }; getent() { :; }
+        put_app() { cp -R "$ROOT/." "$1/"; [ "$FAIL" != npm ]; }
+        fetch_node() { mkdir -p "$WORK_DIR/node/bin"; printf '#!/bin/sh\necho v%s\n' "$NODE_VERSION" > "$WORK_DIR/node/bin/node"; chmod +x "$WORK_DIR/node/bin/node"; }
+        better-bots-backup() { echo "backup with $(cat "$T/running")" >> "$T/log"; cp -R "$STATE_DIR" "$T/backup"; [ "$FAIL" != backup ]; }
+        systemctl() {
+          case "$1" in
+            stop) echo nothing > "$T/running" ;;
+            start) cat "$APP_DIR/version" > "$T/running" ;;
+            show) echo 7 ;;
+          esac
+        }
+        curl() { if [ "$FAIL" = start ] && grep -q new "$T/running"; then echo 000; else echo 200; fi; }
+        installed || exit 9
+        trap finish EXIT
+        update_app
+    """
+
+    def update(self, fail=''):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder in ('app/src', 'state', 'node/bin', 'package/deploy', 'previous', 'work'):
+                (root/folder).mkdir(parents=True)
+            for name, text in {'app/version': 'old', 'app/src/server.js': '', 'app/BUILD.json': '{}', 'state/bots': 'Remy', 'unit': 'old unit', 'running': 'old',
+                               'previous/version': 'older', 'package/version': 'new', 'package/deploy/better-bots.service': 'new unit'}.items():
+                (root/name).write_text(text)
+            (root/'node/bin/node').write_text('#!/bin/sh\necho v1.0.0\n'); (root/'node/bin/node').chmod(0o755)
+            result = self.shell(self.PRETEND, directory, env={**os.environ, 'FAIL': fail})
+            read = lambda name: (root/name).read_text().strip() if (root/name).exists() else None
+            left = sorted(p.name for p in root.glob('.better-bots-new.*'))
+            node = subprocess.run([root/'node/bin/node'], capture_output=True, text=True).stdout.strip()
+            return result, {'app': read('app/version'), 'running': read('running'), 'unit': read('unit'), 'node': node, 'bots': read('state/bots'),
+                            'previous': read('previous/version'), 'log': read('log'), 'left': left, 'work': (root/'work').exists()}
+
+    def test_update_swaps_the_app_and_keeps_your_bots(self):
+        result, after = self.update()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({k: after[k] for k in ('app', 'running', 'unit', 'bots', 'previous', 'left', 'work')},
+                         {'app': 'new', 'running': 'new', 'unit': 'new unit', 'bots': 'Remy', 'previous': 'old', 'left': [], 'work': False})
+        self.assertNotEqual(after['node'], 'v1.0.0')
+        self.assertEqual(after['log'], 'backup with nothing', 'one backup, made while nothing was writing')
+
+    def test_a_failed_update_leaves_the_old_version_running(self):
+        for fail, said in (('npm', 'still running'), ('backup', 'started again'), ('start', 'running again')):
+            result, after = self.update(fail)
+            self.assertNotEqual(result.returncode, 0, fail)
+            self.assertIn(said, result.stderr)
+            self.assertEqual({k: after[k] for k in ('app', 'running', 'unit', 'node', 'bots', 'left', 'work')},
+                             {'app': 'old', 'running': 'old', 'unit': 'old unit', 'node': 'v1.0.0', 'bots': 'Remy', 'left': [], 'work': False}, fail)
+
 if __name__ == '__main__': unittest.main()

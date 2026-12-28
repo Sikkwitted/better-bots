@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fresh-machine Linux installer: Debian/Ubuntu/Mint, Fedora, Arch and openSUSE
-# families. Do not use to upgrade an existing deployment.
+# families. On a computer that already has it, this updates the app and keeps
+# everything of yours: bots, chats, memory, files, settings and keys.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Memory runs on the built-in SQLite store. Hindsight is an opt-in extra, and
@@ -14,6 +15,15 @@ HINDSIGHT_PORT=8888
 NODE_VERSION=22.24.0
 NODE_SHA256=041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463
 NODE_DIR=/usr/local/lib/better-bots-node
+APP_DIR=/opt/better-bots
+STATE_DIR=/var/lib/better-bots
+UNIT=/etc/systemd/system/better-bots.service
+# The version an update replaced, kept until the next update.
+PREVIOUS_DIR=/opt/better-bots-previous
+# In full: some distributions leave /usr/local/bin out of sudo's path.
+BACKUP=/usr/local/bin/better-bots-backup
+UPDATE=0
+NEW_DIR=
 # How far the install got, which decides what a failure undoes.
 STAGE=checks
 WORK_DIR=
@@ -82,6 +92,13 @@ detect_family() {
   )
 }
 
+# An app this installer put here, whole enough to update. A server set up from a
+# checkout (deploy/bootstrap.sh) has its own update command and is not one.
+installed() {
+  [ -f "$APP_DIR/BUILD.json" ] && [ -f "$APP_DIR/src/server.js" ] && [ ! -L "$APP_DIR" ] && [ ! -e "$APP_DIR/.git" ] &&
+    [ -d "$STATE_DIR" ] && [ -f "$UNIT" ] && [ -x "$NODE_DIR/bin/node" ] && getent passwd better-bots >/dev/null
+}
+
 check_platform() {
   [ "$(uname -s)" = Linux ] || { echo 'This installer is for Linux.' >&2; return 1; }
   [ "$(uname -m)" = x86_64 ] || { echo 'This package targets 64-bit Intel/AMD computers.' >&2; return 1; }
@@ -92,6 +109,11 @@ check_platform() {
     echo '--with-hindsight needs Ubuntu 24.04 or Linux Mint 22 (it uses their PostgreSQL 16). Without it, memory works on the built-in SQLite store.' >&2; return 1
   fi
   [ -d /run/systemd/system ] || { echo 'A running systemd is required.' >&2; return 1; }
+  if installed; then
+    [ "${WITH_HINDSIGHT:-0}" = 0 ] || { echo 'An update keeps the memory you have. --with-hindsight is only for a new installation.' >&2; return 1; }
+    UPDATE=1
+    return 0
+  fi
   local items=(/opt/better-bots /var/lib/better-bots /etc/better-bots.env /etc/systemd/system/better-bots.service
     /etc/systemd/system/better-bots.service.d /usr/local/bin/better-bots-open /usr/local/bin/better-bots-backup
     /usr/share/applications/better-bots.desktop "$NODE_DIR")
@@ -281,16 +303,148 @@ opened = libc.syscall(437, -100, b"/usr", how, ctypes.sizeof(how))
 raise SystemExit(opened < 0 and ctypes.get_errno() == errno.ENOSYS)'
 }
 
+# Puts this package and its dependencies in the folder given. Dependencies install as
+# the service account in a temporary build folder, never run npm package hooks as root.
+put_app() {
+  local build="$WORK_DIR/build"
+  cp -R "$ROOT/." "$1/"
+  chown -R root:root "$1"
+  chmod -R u=rwX,go=rX "$1"
+  chmod 711 "$WORK_DIR"
+  install -d -o better-bots -g better-bots -m 0700 "$build"
+  install -o better-bots -g better-bots -m 0644 "$1"/package{,-lock}.json "$build/"
+  (cd "$build" && runuser -u better-bots -- env HOME="$build" PATH="$NODE_DIR/bin:/usr/bin:/bin" npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+  cp -R "$build/node_modules" "$1/node_modules"
+  chown -R root:root "$1/node_modules"
+  chmod -R u=rwX,go=rX "$1/node_modules"
+}
+
+relabel() {
+  # Fedora's SELinux decides what a service may run from these labels.
+  if command -v restorecon >/dev/null; then restorecon -RF "$@"; fi
+}
+
+# Answering once is not enough: a service that keeps crashing also answers for a moment.
+wait_until_ready() {
+  local code pid
+  for _ in $(seq 1 30); do
+    # /healthz is the token-free liveness route; everything under /api wants the console token.
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:4173/healthz || true)
+    if [ "$code" = 200 ] || [ "$code" = 503 ]; then
+      pid=$(systemctl show better-bots.service --property=MainPID --value)
+      sleep 4
+      if [ "$pid" != 0 ] && [ "$(systemctl show better-bots.service --property=MainPID --value)" = "$pid" ]; then return 0; fi
+    fi
+    sleep 2
+  done
+  echo 'App startup failed. Inspect: journalctl -u better-bots' >&2
+  return 1
+}
+
+write_launcher() {
+# The app opens in its own window, signed in with the saved login link, and starts
+# Better Bots first if it is not running.
+cat > /usr/local/bin/better-bots-open <<'LAUNCH'
+#!/bin/sh
+exec /usr/bin/python3 -I /opt/better-bots/window.py "$@"
+LAUNCH
+chmod 755 /usr/local/bin/better-bots-open
+cat > /usr/share/applications/better-bots.desktop <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Better Bots
+GenericName=AI team
+Comment=Create your own agents and workflows
+Keywords=bots;agents;AI;assistant;
+Exec=/usr/local/bin/better-bots-open
+Icon=/opt/better-bots/icon.png
+StartupWMClass=better-bots
+StartupNotify=true
+Terminal=false
+Categories=Utility;
+Actions=ask;
+
+[Desktop Action ask]
+Name=Quick ask
+Exec=/usr/local/bin/better-bots-open --ask
+DESKTOP
+chmod 644 /usr/share/applications/better-bots.desktop
+if command -v update-desktop-database >/dev/null; then update-desktop-database -q /usr/share/applications || true; fi
+}
+
+# Everything slow happens beside the running app. It then stops only for the backup
+# and the swap, and `finish` puts the old version back if the new one does not start.
+update_app() {
+  STAGE=update-prepare
+  NEW_DIR=$(mktemp -d "$(dirname "$APP_DIR")/.better-bots-new.XXXXXX")
+  put_app "$NEW_DIR"
+  local new_node=0
+  if [ "$("$NODE_DIR/bin/node" --version)" != "v$NODE_VERSION" ]; then
+    new_node=1
+    fetch_node
+    chown -R root:root "$WORK_DIR/node"
+    chmod -R u=rwX,go=rX "$WORK_DIR/node"
+  fi
+  cp -p "$UNIT" "$WORK_DIR/unit.previous"
+  STAGE=update-stopped
+  systemctl stop better-bots
+  echo 'Backing up your bots, chats and settings'
+  "$BACKUP"
+  rm -rf -- "$PREVIOUS_DIR"
+  STAGE=update-swapped
+  mv "$APP_DIR" "$PREVIOUS_DIR"
+  mv "$NEW_DIR" "$APP_DIR"
+  if [ "$new_node" = 1 ]; then
+    mv "$NODE_DIR" "$WORK_DIR/node.previous"
+    mv "$WORK_DIR/node" "$NODE_DIR"
+  fi
+  install -m 644 "$APP_DIR/deploy/better-bots.service" "$UNIT"
+  relabel "$APP_DIR" "$NODE_DIR"
+  systemctl daemon-reload
+  systemctl start better-bots
+  wait_until_ready
+  STAGE=updated
+}
+
+# Undoes the swap. Your data is never rolled back: the backup made before it is there
+# if the older version cannot read something.
+restore_previous() {
+  echo 'The new version did not start, so the previous one is being put back.' >&2
+  systemctl stop better-bots || true
+  if [ -d "$PREVIOUS_DIR" ]; then
+    rm -rf -- "$APP_DIR"
+    mv "$PREVIOUS_DIR" "$APP_DIR"
+  fi
+  if [ -d "$WORK_DIR/node.previous" ]; then
+    rm -rf -- "$NODE_DIR"
+    mv "$WORK_DIR/node.previous" "$NODE_DIR"
+  fi
+  cp -p "$WORK_DIR/unit.previous" "$UNIT"
+  systemctl daemon-reload || true
+  systemctl start better-bots && wait_until_ready
+}
+
 # Runs however the installer ends. Until the service first starts, everything
 # below was created by this run (check_platform found none of it), so removing
 # it loses nothing and lets the next attempt start clean.
 finish() {
   local code=$?
   trap - EXIT ERR
+  if [ "$code" -ne 0 ]; then
+    case "$STAGE" in
+      update-prepare) echo 'Better Bots was not updated. Your current version is still running.' >&2 ;;
+      update-stopped) systemctl start better-bots || true; echo 'Better Bots was not updated. Your current version was started again.' >&2 ;;
+      update-swapped)
+        if restore_previous; then echo 'Better Bots was not updated. Your previous version is running again.' >&2
+        else echo 'The previous version did not start either. Your data is untouched. Inspect: journalctl -u better-bots' >&2; fi ;;
+      updated) echo 'Better Bots was updated and is running, but a last step failed.' >&2 ;;
+    esac
+  fi
+  [ -z "$NEW_DIR" ] || rm -rf -- "$NEW_DIR"
   [ -z "$WORK_DIR" ] || rm -rf -- "$WORK_DIR"
   [ "$code" -ne 0 ] || exit 0
   case "$STAGE" in
-    packages) echo 'Better Bots was not installed. Packages added so far were kept; you can run the installer again.' >&2 ;;
+    packages) echo 'Nothing in Better Bots was changed. Packages added so far were kept; you can run the installer again.' >&2 ;;
     files)
       if [ "$WITH_HINDSIGHT" = 1 ]; then
         echo 'Installation stopped. Existing files were preserved; inspect the error before retrying.' >&2
@@ -316,7 +470,12 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo 'Platform and package checks passed. Nothing installed.'
   exit 0
 fi
+if [ "$UPDATE" = 1 ]; then
+  echo 'Better Bots is already installed, so this will update it. Your bots, chats, memory and settings stay.'
+  echo 'It stops for a moment to back up; a bot that is working picks up again afterwards.'
+else
 confirm_autonomy || exit 1
+fi
 if [ "$(id -u)" -ne 0 ]; then
   command -v sudo >/dev/null || { echo 'sudo is not installed. Run this installer as root instead.' >&2; exit 1; }
   echo 'Installing Better Bots requires administrator access.'
@@ -331,30 +490,25 @@ STAGE=packages
 WORK_DIR=$(mktemp -d /var/tmp/better-bots-install.XXXXXX)
 install_packages
 umask 077
+if [ "$UPDATE" = 1 ]; then
+  update_app
+  umask 022
+  write_launcher
+  printf '\nUpdated. If Better Bots is open, close its window and open it again.\n'
+  printf 'Your data was backed up in /var/backups/better-bots, and the previous version is in %s.\n' "$PREVIOUS_DIR"
+  return 0
+fi
 fetch_node
 
 STAGE=files
 useradd --system --user-group --home-dir /var/lib/better-bots --shell /usr/sbin/nologin better-bots
 install -d -o better-bots -g better-bots -m 0750 /var/lib/better-bots
 install -d -m 0755 /opt/better-bots
-cp -R "$ROOT/." /opt/better-bots/
-chown -R root:root /opt/better-bots
-chmod -R u=rwX,go=rX /opt/better-bots
 cp -R "$WORK_DIR/node" "$NODE_DIR"
 chown -R root:root "$NODE_DIR"
 chmod -R u=rwX,go=rX "$NODE_DIR"
-# Dependencies install as the service account in a temporary build folder,
-# never run npm package hooks as root.
-chmod 711 "$WORK_DIR"
-BUILD_DIR="$WORK_DIR/build"
-install -d -o better-bots -g better-bots -m 0700 "$BUILD_DIR"
-install -o better-bots -g better-bots -m 0644 /opt/better-bots/package{,-lock}.json "$BUILD_DIR/"
-(cd "$BUILD_DIR" && runuser -u better-bots -- env HOME="$BUILD_DIR" PATH="$NODE_DIR/bin:/usr/bin:/bin" npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
-cp -R "$BUILD_DIR/node_modules" /opt/better-bots/node_modules
-chown -R root:root /opt/better-bots/node_modules
-chmod -R u=rwX,go=rX /opt/better-bots/node_modules
-# Fedora's SELinux decides what a service may run from these labels.
-if command -v restorecon >/dev/null; then restorecon -RF /opt/better-bots "$NODE_DIR" /var/lib/better-bots; fi
+put_app /opt/better-bots
+relabel /opt/better-bots "$NODE_DIR" /var/lib/better-bots
 
 # Keep the existing distro profile if provided. Never disable namespace
 # restrictions system-wide; prove that the service account can use bwrap.
@@ -408,14 +562,7 @@ fi
 systemctl daemon-reload
 STAGE=started
 systemctl enable --now better-bots
-READY=0
-for _ in $(seq 1 30); do
-  # /healthz is the token-free liveness route; everything under /api wants the console token.
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:4173/healthz || true)
-  if [ "$code" = 200 ] || [ "$code" = 503 ]; then READY=1; break; fi
-  sleep 2
-done
-[ "$READY" -eq 1 ] || { echo 'App startup failed. Inspect: journalctl -u better-bots' >&2; exit 1; }
+wait_until_ready
 # The console always wants a token, kept where only the service can read it. The
 # person who ran the installer gets their own copy of the login link.
 LOGIN_SAVED=0
@@ -425,32 +572,10 @@ if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -s /var/lib/better-b
     | runuser -u "$SUDO_USER" -- sh -c 'umask 077; mkdir -p "$1" && cat > "$1/console-url"' _ "$USER_HOME/.config/better-bots" \
     && LOGIN_SAVED=1
 fi
-# The app opens in its own window, signed in with the saved login link.
-cat > /usr/local/bin/better-bots-open <<'LAUNCH'
-#!/bin/sh
-exec /usr/bin/python3 -I /opt/better-bots/window.py "$@"
-LAUNCH
-chmod 755 /usr/local/bin/better-bots-open
+write_launcher
 # One backup command that already knows which memory store this install uses.
 printf '#!/bin/sh\nexec env %s /opt/better-bots/deploy/backup.sh "$@"\n' "$BACKUP_ENV" > /usr/local/bin/better-bots-backup
 chmod 755 /usr/local/bin/better-bots-backup
-cat > /usr/share/applications/better-bots.desktop <<'DESKTOP'
-[Desktop Entry]
-Type=Application
-Name=Better Bots
-Comment=Create your own agents and workflows
-Exec=/usr/local/bin/better-bots-open
-Icon=/opt/better-bots/icon.png
-StartupWMClass=better-bots
-Terminal=false
-Categories=Development;Utility;
-Actions=ask;
-
-[Desktop Action ask]
-Name=Quick ask
-Exec=/usr/local/bin/better-bots-open --ask
-DESKTOP
-chmod 644 /usr/share/applications/better-bots.desktop
 printf '\nInstalled. Open Better Bots from your application menu.\n'
 [ "$LOGIN_SAVED" = 1 ] || printf 'Your login link: http://127.0.0.1:4173/#token=<the token in /var/lib/better-bots/console-token>\n'
 printf 'Connect your models in App settings, then create your first agent.\n'

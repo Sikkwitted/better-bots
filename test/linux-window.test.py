@@ -96,6 +96,28 @@ class WindowTests(unittest.TestCase):
             for sneaky in ('../../.bashrc', '/etc/passwd', '..\\..\\x', '..', ''):
                 self.assertEqual(window.free_name(folder, sneaky).parent, folder, sneaky)
 
+    def test_opening_the_app_starts_it_when_it_is_stopped(self):
+        def computer(load, active, starts=True):
+            calls = []
+            def run(*args):
+                calls.append(args)
+                if args[0] == 'show':
+                    return 0, f'LoadState={load}\nActiveState={active}\n'
+                return (0 if starts else 1), ''
+            return calls, window.start_if_stopped(run)
+        for stopped in ('inactive', 'failed'):
+            calls, problem = computer('loaded', stopped)
+            self.assertEqual((calls[-1], problem), (('start', 'better-bots.service'), None))
+        # Running, starting, or stopping for an update: hands off.
+        for busy in ('active', 'activating', 'deactivating'):
+            calls, problem = computer('loaded', busy)
+            self.assertEqual((len(calls), problem), (1, None), busy)
+        # Refused password: say what to do, not "Starting" for ever.
+        self.assertIn('sudo systemctl start better-bots', computer('loaded', 'inactive', starts=False)[1])
+        calls, problem = computer('not-found', 'inactive')
+        self.assertEqual(len(calls), 1)
+        self.assertIn('another computer', problem[0])
+
 
 if __name__ == '__main__':
     unittest.main()

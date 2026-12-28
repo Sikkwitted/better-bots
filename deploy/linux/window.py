@@ -23,8 +23,10 @@ APP_URL = 'http://127.0.0.1:4173'
 # Written by the installer for the person who installed it; it holds the console token.
 LOGIN_FILE = Path.home() / '.config/better-bots/console-url'
 ICON = '/opt/better-bots/icon.png'
-STARTING = ('<!doctype html><meta charset="utf-8"><body style="font:16px system-ui;display:grid;'
-            'place-items:center;height:90vh;color:#555">Starting Better Bots…</body>')
+PROBLEM = ('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:16px system-ui;display:grid;place-content:center;'
+           'text-align:center;gap:12px;height:90vh;margin:0 24px;color:#888"><div>{}</div><code>{}</code></body>')
+STARTING = ('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><body style="font:16px system-ui;display:grid;'
+            'place-items:center;height:90vh;color:#888">Starting Better Bots…</body>')
 
 
 def internal_url(uri):
@@ -190,6 +192,27 @@ def notifier(Gio, GLib, on_click):
         except GLib.Error as error:
             print(f'better-bots: no notification could be shown: {error.message}', file=sys.stderr)
     return notify
+
+
+def systemctl(*args):
+    done = subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=150)
+    return done.returncode, done.stdout
+
+
+def start_if_stopped(run=systemctl):
+    """Start Better Bots if it is installed here and not running; the desktop asks for
+    the password. Returns what to tell the person when that did not work, else None."""
+    by_hand = 'Better Bots isn’t running. To start it, run this in a terminal:', 'sudo systemctl start better-bots'
+    try:
+        _code, out = run('show', 'better-bots.service', '--property=LoadState,ActiveState')
+        state = dict(line.split('=', 1) for line in out.split() if '=' in line)
+        if state.get('LoadState') != 'loaded':
+            return 'Better Bots isn’t answering. If it runs on another computer, connect to that first.', ''
+        if state.get('ActiveState') not in ('inactive', 'failed'):
+            return None  # Running or on its way up.
+        return None if run('start', 'better-bots.service')[0] == 0 else by_hand
+    except (OSError, subprocess.SubprocessError):
+        return by_hand
 
 
 def host_answers():
@@ -378,7 +401,14 @@ def main(argv):
             window.add(self.web)
             window.show_all()
             self.web.load_html(STARTING, None)
+            if not host_answers():
+                threading.Thread(target=self.start_host, daemon=True).start()
             self.wait_for_host()
+
+        def start_host(self):
+            problem = start_if_stopped()
+            if problem:
+                GLib.idle_add(lambda: not host_answers() and self.web.load_html(PROBLEM.format(*problem), None) and False)
 
         def wait_for_host(self):
             # The service may still be starting right after login or install.
