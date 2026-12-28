@@ -32,6 +32,70 @@ class WindowTests(unittest.TestCase):
             saved.write_text('https://evil.example/#token=abc\n')
             self.assertEqual(window.login_url(saved), 'http://127.0.0.1:4173/')
 
+    def test_quick_ask_sends_the_token_to_this_computer_only(self):
+        self.assertEqual(window.service('http://127.0.0.1:4190/#token=abc\n'), ('http://127.0.0.1:4190', 'abc'))
+        for bad in ('https://evil.example/#token=abc', 'http://localhost:4173/#token=abc', 'http://127.0.0.1:4173@evil.example/#token=abc', 'http://127.0.0.1:4173/', 'http://127.0.0.1/#token=abc', ''):
+            self.assertIsNone(window.service(bad), bad)
+
+    def follow(self, *answers, patience=5):
+        said, queue = [], list(answers)
+
+        class Fake:
+            def call(self, _method, _path):
+                answer = queue.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return {'name': 'Riley', 'title': 'Find a deal', 'text': '$280', 'state': answer}
+        ended = window.follow(Fake(), {'run_id': 'r'}, lambda *words: said.append(words), sleep=lambda _s: None, patience=patience)
+        return ended, said, queue
+
+    def test_one_notification_at_the_end_and_one_per_question(self):
+        self.assertEqual(self.follow('working', 'done')[:2], ('done', [('Riley finished', 'Find a deal\n$280')]))
+        self.assertEqual([title for title, _ in self.follow('needs_you', 'needs_you', 'working', 'needs_you', 'failed')[1]],
+                         ['Riley needs your OK', 'Riley needs your OK', 'Riley couldn’t finish'])
+        self.assertEqual(self.follow('stopped')[:2], ('stopped', []), 'you stopped it yourself')
+
+    def test_sleep_or_a_restart_does_not_lose_the_answer(self):
+        self.assertEqual(self.follow(OSError(), OSError(), 'working', OSError(), 'done')[0], 'done')
+        self.assertIsNone(self.follow(*[OSError()] * 9)[0], 'but it does not wait forever')
+        self.assertEqual(self.follow(window.Refused('gone'), 'done')[1], [])
+
+    def test_shortcut_is_added_beside_yours_and_never_over_them(self):
+        for desktop, schema, key, theirs, other in (
+                ('ubuntu:GNOME', 'org.gnome.settings-daemon.plugins.media-keys', 'custom-keybindings', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', "'<Super>t'"),
+                ('X-Cinnamon', 'org.cinnamon.desktop.keybindings', 'custom-list', 'custom0', "['<Super>t']")):
+            store = {(schema, key): repr([theirs])}
+
+            def run(action, where, name, value=None):
+                if action == 'set':
+                    store[(where, name)] = value
+                return store.get((where, name), other)
+            self.assertIn('Ctrl+Alt+B', window.set_shortcut(desktop, run))
+            entries = window.as_list(store[(schema, key)])
+            self.assertEqual((len(entries), entries[0]), (2, theirs))
+            window.set_shortcut(desktop, run)
+            self.assertEqual(len(window.as_list(store[(schema, key)])), 2, 'running it again adds nothing')
+            taken = {(schema, key): repr([theirs])}
+
+            def busy(action, where, name, value=None):
+                self.assertEqual(action, 'get', 'nothing is written over a shortcut in use')
+                return taken.get((where, name), "'<Control><Alt>b'")
+            self.assertIn('already', window.set_shortcut(desktop, busy))
+        self.assertIn('bind = CTRL ALT, B', window.set_shortcut('Hyprland', None))
+        self.assertEqual(window.as_list('@as []'), [])
+
+    def test_a_download_never_overwrites_and_stays_in_its_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            names = []
+            for _ in range(3):
+                target = window.free_name(folder, 'report.md')
+                target.write_text('x')
+                names.append(target.name)
+            self.assertEqual(names, ['report.md', 'report (2).md', 'report (3).md'])
+            for sneaky in ('../../.bashrc', '/etc/passwd', '..\\..\\x', '..', ''):
+                self.assertEqual(window.free_name(folder, sneaky).parent, folder, sneaky)
+
 
 if __name__ == '__main__':
     unittest.main()

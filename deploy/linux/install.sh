@@ -444,12 +444,18 @@ Icon=/opt/better-bots/icon.png
 StartupWMClass=better-bots
 Terminal=false
 Categories=Development;Utility;
+Actions=ask;
+
+[Desktop Action ask]
+Name=Quick ask
+Exec=/usr/local/bin/better-bots-open --ask
 DESKTOP
 chmod 644 /usr/share/applications/better-bots.desktop
 printf '\nInstalled. Open Better Bots from your application menu.\n'
 [ "$LOGIN_SAVED" = 1 ] || printf 'Your login link: http://127.0.0.1:4173/#token=<the token in /var/lib/better-bots/console-token>\n'
 printf 'Connect your models in App settings, then create your first agent.\n'
 if [ "$WITH_HINDSIGHT" = 1 ]; then printf 'Memory: Hindsight on port %s.\n' "$HINDSIGHT_PORT"; else printf 'Memory: the built-in SQLite store.\n'; fi
+printf 'Quick ask from anywhere: run  better-bots-open --set-shortcut  once, then press Ctrl+Alt+B.\n'
 printf 'Back up with: sudo better-bots-backup\n'
 printf 'Startup checks passed; memory retention/recall and backup restore are not yet verified.\n'
 

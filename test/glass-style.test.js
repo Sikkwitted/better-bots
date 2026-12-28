@@ -32,11 +32,9 @@ test('backdrop blur is restricted to shell surfaces, not nested cards or bubbles
 
 test('Jobs layout explicitly honors hidden and narrow panes', () => {
   assert.match(css, /\.jobs-panel\[hidden\][^{]*\{\s*display: none/);
-  assert.match(css, /\.jobs-form\[hidden\]/);
   assert.match(css, /\.transcript\[hidden\][^{]*\{\s*display: none/);
   assert.match(css, /\.jobs-toolbar > \.row\s*\{[^}]*flex-wrap: wrap/);
   assert.match(css, /@container \(max-width: 480px\)/);
-  assert.match(css, /\.jobs-form-grid\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
 });
 
 test('reduced motion stops repeating activity animations rather than accelerating them', () => {

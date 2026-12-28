@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { JsonDoc } from '../core/store.js';
 import { newId, HostError } from '../core/util.js';
+import { combineVerdicts, readVerdict } from '../core/verdict.js';
 
 // Rooms are bounded meetings between bots.
 // Every bound below is a hard stop, not a suggestion. Limits are not only cost
@@ -23,6 +24,11 @@ const PASS_TOKEN = '(pass)';
 
 /** The only tools a room turn can ever be given: they look, and change nothing. */
 export const ROOM_TOOLS = ['WebReadPublic', 'SandboxReadFile', 'SandboxReadPDF'];
+
+const VERDICTS_KEPT = 20;
+
+/** A room a bot can start by itself, whose members look things up: it exists to check work. */
+export const isCheckerRoom = (room) => Boolean(room.wake_for?.length && room.tools?.length);
 
 export class RoomOrchestrator {
   constructor({ dir, clock, audit, registry, transcripts, limits = ROOM_LIMITS }) {
@@ -300,6 +306,9 @@ export class RoomOrchestrator {
       }
       this.doc.update((state) => {
         const discussion = state.rooms[roomId].discussion;
+        const verdict = stop_reason === 'rounds_complete' || stop_reason === 'message_cap' ? this.#verdict(state.rooms[roomId]) : null;
+        // One transaction with the ending, so a restart can neither lose nor repeat it.
+        if (verdict) state.rooms[roomId].verdicts = [...(state.rooms[roomId].verdicts ?? []), verdict].slice(-VERDICTS_KEPT);
         discussion.status = ['rounds_complete', 'no_new_messages', 'message_cap', 'no_members'].includes(stop_reason) ? 'completed' : stop_reason;
         discussion.stop_reason = stop_reason;
         return state;
@@ -312,6 +321,17 @@ export class RoomOrchestrator {
     };
     this.audit.record('room.finished', { room_id: roomId, epoch: startEpoch, stop_reason, total_messages: totalMessages, rounds: rounds.length });
     return result;
+  }
+
+  /** What the checkers decided, as data. Null for a room that is not there to check. */
+  #verdict(room) {
+    if (!isCheckerRoom(room)) return null;
+    const read = Object.values(room.discussion.turns).filter((t) => t.replies.length)
+      .map((t) => ({ ...readVerdict(t.replies.join('\n')), by: t.agent_id, run_id: t.run_id }));
+    const decided = combineVerdicts(read);
+    if (!decided) return null;
+    const asked = room.discussion.peer_message_id ? this.askedBy?.(room.discussion.peer_message_id) : null;
+    return { epoch: room.epoch, ...decided, for: asked?.agent_id ?? null, for_run_id: asked?.run_id ?? null, at: this.clock.iso() };
   }
 
   /** Mentions narrow the responders; otherwise everyone may speak. */

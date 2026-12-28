@@ -6,10 +6,8 @@ async function jobsModule() {
   assert.ok(existsSync(new URL('../web/jobs.js', import.meta.url)), 'Jobs behavior module exists');
   return import('../web/jobs.js');
 }
-const now = () => Date.parse('2030-01-01T00:00:00Z');
 const agents = [{ id: 'a', name: 'Ada' }, { id: 'b', name: 'Bea' }];
 const job = { id: 'aut_1', agent_id: 'a', name: 'Check', text: '<img src=x onerror=alert(1)>', due_at: '2030-01-02T12:00:00Z', every_ms: null, cron: null, timezone: null, fired: false, fires: 0 };
-const values = { agent_id: 'a', name: ' Check ', text: ' report ', schedule: 'once', due_at: '2030-01-02T12:00', minutes: '1', cron: '0 7 * * 1-5', timezone: 'America/Chicago', consent: true };
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 
 // Only the DOM boundary is doubled; the actual panel handlers, validation,
@@ -38,45 +36,12 @@ async function setup({ api = async () => ({ automations: [job] }), confirm = () 
   doc.body = doc.createElement('body'); doc.activeElement = doc.body;
   const make = (id, tag = 'div') => (doc.nodes[id] = doc.createElement(tag));
   const panel = make('jobs-panel'); panel.hidden = true;
-  for (const id of ['jobs-heading', 'jobs-list', 'jobs-status', 'jobs-error', 'jobs-form-error', 'jobs-once-fields', 'jobs-interval-fields', 'jobs-cron-fields']) panel.append(make(id));
-  for (const id of ['jobs-close', 'jobs-new', 'jobs-refresh', 'jobs-cancel', 'jobs-save']) panel.append(make(id, 'button'));
-  const form = make('jobs-form', 'form'); form.hidden = true; panel.append(form);
-  form.elements = {};
-  for (const [key, value] of Object.entries(values)) {
-    const node = make(`job-${key}`, key === 'schedule' || key === 'agent_id' ? 'select' : 'input');
-    node.value = typeof value === 'string' ? value : ''; node.checked = key === 'consent' && value;
-    form.elements[key] = node; form.append(node);
-  }
-  form.reset = () => { for (const node of Object.values(form.elements)) { node.value = ''; node.checked = false; } form.elements.schedule.value = 'once'; form.elements.timezone.value = 'UTC'; form.elements.minutes.value = '1'; };
-  const calls = [], visibility = [];
-  const controller = createJobsPanel({ panel, api: (...args) => { calls.push(args); return api(...args); }, getAgents: () => agents, confirm, now, onVisibilityChange: (...args) => visibility.push(args) });
-  const fill = () => { for (const [key, value] of Object.entries(values)) { form.elements[key].value = value; if (key === 'consent') form.elements[key].checked = value; } };
-  return { controller, doc, panel, form, calls, visibility, fill, n: (id) => doc.nodes[id] };
+  for (const id of ['jobs-heading', 'jobs-list', 'jobs-status', 'jobs-error']) panel.append(make(id));
+  for (const id of ['jobs-close', 'jobs-new', 'jobs-refresh']) panel.append(make(id, 'button'));
+  const calls = [], visibility = [], asked = [];
+  const controller = createJobsPanel({ panel, api: (...args) => { calls.push(args); return api(...args); }, getAgents: () => agents, confirm, onNew: (id) => asked.push(id), onVisibilityChange: (...args) => visibility.push(args) });
+  return { controller, doc, panel, calls, visibility, asked, n: (id) => doc.nodes[id] };
 }
-
-test('creation requires paid-work opt-in, a real agent, and a nonblank prompt', async () => {
-  const { jobPayload } = await jobsModule();
-  assert.throws(() => jobPayload({ ...values, consent: false }, agents, now()), /paid|consent|confirm/i);
-  assert.throws(() => jobPayload({ ...values, agent_id: 'missing' }, agents, now()), /bot/i);
-  for (const text of ['', '  ', null, 42]) assert.throws(() => jobPayload({ ...values, text }, agents, now()), /prompt/i);
-});
-
-test('once and interval creation require explicit future UTC starts, never an accidental now', async () => {
-  const { jobPayload } = await jobsModule();
-  assert.deepEqual(jobPayload(values, agents, now()), { agent_id: 'a', name: 'Check', text: 'report', due_at: '2030-01-02T12:00:00.000Z' });
-  for (const schedule of ['once', 'interval']) {
-    for (const due_at of ['', 'bad', '2029-12-31T12:00', '2030-02-30T12:00']) assert.throws(() => jobPayload({ ...values, schedule, due_at }, agents, now()), /future|date|start/i);
-  }
-  assert.equal(jobPayload({ ...values, schedule: 'interval' }, agents, now()).every_ms, 60_000);
-  for (const minutes of ['0.5', '-1', '', 'Infinity']) assert.throws(() => jobPayload({ ...values, schedule: 'interval', minutes }, agents, now()), /minute/i);
-});
-
-test('cron creation sends only the expression and validated timezone, not a start or interval', async () => {
-  const { jobPayload } = await jobsModule();
-  assert.deepEqual(jobPayload({ ...values, schedule: 'cron', due_at: '' }, agents, now()), { agent_id: 'a', name: 'Check', text: 'report', cron: '0 7 * * 1-5', timezone: 'America/Chicago' });
-  assert.throws(() => jobPayload({ ...values, schedule: 'cron', cron: '* * * * * *' }, agents, now()), /five|5/);
-  assert.throws(() => jobPayload({ ...values, schedule: 'cron', timezone: 'Mars/Olympus' }, agents, now()), /time.?zone/i);
-});
 
 test('viewing is GET-only, safely shows orphan/fired jobs and dispatch counts, and filters one agent', async () => {
   const h = await setup({ api: async () => ({ automations: [job, { ...job, id: 'orphan', agent_id: 'gone', fired: true, fires: 3 }] }) });
@@ -89,15 +54,6 @@ test('viewing is GET-only, safely shows orphan/fired jobs and dispatch counts, a
   await h.controller.open('a', h.n('jobs-new'));
   assert.equal(h.n('jobs-list').children.length, 1);
   assert.match(h.n('jobs-heading').textContent, /Ada/);
-});
-
-test('refresh preserves the open draft, consent, and focused input while updating the list', async () => {
-  const h = await setup(); await h.controller.open('a');
-  await h.n('jobs-new').emit('click'); h.fill(); h.form.elements.text.value = 'unsaved'; h.form.elements.text.focus();
-  await h.controller.refresh();
-  h.controller.update({ agents, automations: [{ ...job, fires: 8 }] });
-  assert.equal(h.form.hidden, false); assert.equal(h.form.elements.text.value, 'unsaved'); assert.equal(h.form.elements.consent.checked, true);
-  assert.equal(h.doc.activeElement, h.form.elements.text); assert.match(h.n('jobs-list').textContent, /8/);
 });
 
 test('older GET replies and errors cannot replace a newer state snapshot', async () => {
@@ -117,31 +73,6 @@ test('loading failure is retryable and an empty result is explained', async () =
   await h.controller.open(null); assert.match(h.n('jobs-error').textContent, /Offline/);
   fail = false; await h.n('jobs-refresh').emit('click');
   assert.equal(h.n('jobs-error').hidden, true); assert.match(h.n('jobs-list').textContent, /no routines/i);
-});
-
-test('create submits once, exposes saving, requires confirmation, and resets only after success', async () => {
-  const saving = deferred(); const confirmations = []; let stored = [];
-  const h = await setup({ api: async (method) => {
-    if (method === 'POST') { const created = await saving.promise; stored = [created]; return created; }
-    return { automations: stored };
-  }, confirm: (text) => { confirmations.push(text); return true; } });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill();
-  const pending = h.form.emit('submit'); await h.form.emit('submit');
-  assert.equal(h.calls.filter(([m]) => m === 'POST').length, 1);
-  assert.match(confirmations[0], /paid|cost/i); assert.match(h.n('jobs-save').textContent, /saving/i);
-  assert.equal(h.form.elements.text.disabled, true);
-  saving.resolve(job); await pending;
-  assert.deepEqual(h.controller.items, [job]);
-  assert.equal(h.form.hidden, true); assert.equal(h.form.elements.consent.checked, false); assert.ok(h.doc.activeElement === h.n('jobs-new'), 'successful create returns focus to New job');
-});
-
-test('cancelled confirmation sends nothing; failed create keeps the draft and allows retry', async () => {
-  let approve = false;
-  const h = await setup({ api: async (method) => { if (method === 'POST') throw new Error('Invalid cron'); return { automations: [] }; }, confirm: () => approve });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill(); await h.form.emit('submit');
-  assert.equal(h.calls.filter(([m]) => m === 'POST').length, 0);
-  approve = true; await h.form.emit('submit');
-  assert.equal(h.form.hidden, false); assert.equal(h.form.elements.text.value, ' report '); assert.equal(h.form.elements.text.disabled, false); assert.match(h.n('jobs-form-error').textContent, /Invalid cron/);
 });
 
 test('successful removal reconciles unrelated updates even when state retries were invalidated', async () => {
@@ -201,86 +132,6 @@ test('failed removal retains the job and restores keyboard focus for retry', asy
   assert.equal(h.controller.items.length, 1); assert.equal(remove.disabled, false); assert.ok(h.doc.activeElement === remove, 'failed remove restores its button focus');
 });
 
-test('switching views keeps an existing draft target rather than silently scheduling another agent', async () => {
-  const h = await setup(); await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill();
-  h.form.elements.agent_id.value = 'b'; h.form.elements.text.value = 'Draft for Bea';
-  await h.controller.open('a');
-  assert.equal(h.form.elements.agent_id.value, 'b'); assert.equal(h.form.elements.text.value, 'Draft for Bea');
-  h.controller.update({ agents: [agents[0]], automations: [job] });
-  assert.equal(h.form.elements.agent_id.value, 'b'); assert.match(h.form.elements.agent_id.textContent, /Unavailable bot/);
-});
-
-test('schedule changes disable hidden required fields without erasing their values', async () => {
-  const h = await setup(); await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill();
-  h.form.elements.schedule.value = 'cron'; await h.form.elements.schedule.emit('change');
-  assert.equal(h.form.elements.due_at.disabled, true); assert.equal(h.form.elements.minutes.disabled, true);
-  assert.equal(h.form.elements.cron.disabled, false); assert.equal(h.form.elements.timezone.disabled, false);
-  h.form.elements.schedule.value = 'interval'; await h.form.elements.schedule.emit('change');
-  assert.equal(h.form.elements.due_at.disabled, false); assert.equal(h.form.elements.minutes.disabled, false);
-  assert.equal(h.form.elements.cron.disabled, true); assert.equal(h.form.elements.due_at.value, '2030-01-02T12:00');
-});
-
-test('a late create reply cannot roll back a newer dispatched snapshot', async () => {
-  const post = deferred(); let stored = [];
-  const h = await setup({ api: (method) => method === 'POST' ? post.promise : Promise.resolve({ automations: stored }) });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill(); const pending = h.form.emit('submit');
-  stored = [{ ...job, fired: true, fires: 1 }];
-  h.controller.update({ agents, automations: stored });
-  post.resolve(job); await pending;
-  assert.equal(h.controller.items[0].fired, true); assert.equal(h.controller.items[0].fires, 1);
-});
-
-test('a GET started during a mutation cannot leave the list busy after the mutation succeeds', async () => {
-  const post = deferred(); const late = deferred(); let gets = 0;
-  const h = await setup({ api: (method) => method === 'POST' ? post.promise : (++gets === 2 ? late.promise : Promise.resolve({ automations: gets === 1 ? [] : [job] })) });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill(); const saving = h.form.emit('submit');
-  const loading = h.controller.refresh(); post.resolve(job); await saving; late.resolve({ automations: [] }); await loading;
-  assert.equal(h.controller.items.length, 1); assert.equal(h.n('jobs-list').getAttribute('aria-busy'), 'false');
-});
-
-for (const removal of ['panel', 'external']) {
-  test(`a late create acknowledgement cannot resurrect a job removed by ${removal} after SSE exposed it`, async () => {
-    const post = deferred(); let stored = [];
-    const h = await setup({ api: async (method, route, body) => {
-      if (method === 'POST') return post.promise;
-      if (method === 'DELETE') { stored = stored.filter((item) => item.id !== body.automation_id); return job; }
-      return { automations: stored };
-    } });
-    await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill();
-    const pending = h.form.emit('submit');
-    stored = [job]; h.controller.update({ agents, automations: stored });
-    assert.equal(h.controller.items.length, 1, 'SSE exposes the created job before POST acknowledges');
-    if (removal === 'panel') {
-      const remove = h.n('jobs-list').querySelectorAll('button')[0]; remove.focus(); await remove.emit('click');
-      assert.equal(h.controller.items.length, 0, 'DELETE acknowledged while creation is still pending');
-    } else {
-      stored = []; // Another client removed it; its SSE snapshot has not arrived yet.
-    }
-    post.resolve(job); await pending;
-    assert.deepEqual(h.controller.items, []);
-    assert.match(h.n('jobs-list').textContent, /no routines/i);
-    assert.doesNotMatch(h.n('jobs-status').textContent, /automatic work is scheduled/i);
-    assert.equal(h.form.hidden, true); assert.equal(h.form.elements.consent.checked, false);
-    assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-  });
-}
-
-test('confirmed creation stays successful when its authoritative list refresh fails', async () => {
-  let created = false;
-  const h = await setup({ api: async (method) => {
-    if (method === 'POST') { created = true; return job; }
-    if (created) throw new Error('Offline');
-    return { automations: [] };
-  } });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill(); await h.form.emit('submit');
-  assert.equal(h.form.hidden, true); assert.equal(h.form.elements.consent.checked, false);
-  assert.equal(h.n('jobs-form-error').hidden, true);
-  assert.match(h.n('jobs-error').textContent, /Offline.*Refresh/);
-  assert.match(h.n('jobs-status').textContent, /routine created/i);
-  assert.doesNotMatch(h.n('jobs-status').textContent, /not confirmed|could not create|scheduled/i);
-  assert.equal(h.calls.filter(([method]) => method === 'POST').length, 1);
-});
-
 test('SSE removing the last orphan moves list focus to enabled Close when New job is disabled', async () => {
   const orphan = { ...job, agent_id: 'gone' };
   const h = await setup({ api: async () => ({ automations: [orphan] }) });
@@ -291,20 +142,6 @@ test('SSE removing the last orphan moves list focus to enabled Close when New jo
   assert.ok(h.doc.activeElement === h.n('jobs-close'), 'focus lands on enabled Close, not body or a detached control');
 });
 
-test('a create reconciliation cannot overwrite newer SSE state or a newly opened draft', async () => {
-  const read = deferred(); let gets = 0;
-  const h = await setup({ api: async (method) => method === 'POST' ? job : (++gets === 1 ? { automations: [] } : read.promise) });
-  await h.controller.open('a'); await h.n('jobs-new').emit('click'); h.fill();
-  const pending = h.form.emit('submit'); await new Promise(setImmediate);
-  await h.n('jobs-new').emit('click'); h.fill(); h.form.elements.text.value = 'Next draft'; h.form.elements.text.focus();
-  const other = { ...job, id: 'other', name: 'Other schedule' };
-  h.controller.update({ agents, automations: [other] });
-  read.resolve({ automations: [job] }); await pending;
-  assert.deepEqual(h.controller.items, [other]);
-  assert.equal(h.form.hidden, false); assert.equal(h.form.elements.text.value, 'Next draft');
-  assert.equal(h.form.elements.consent.checked, true); assert.ok(h.doc.activeElement === h.form.elements.text);
-});
-
 test('jobs status retains cancellation counts across refresh and state updates', async () => {
   const cancellation = { cancelled_runs: ['r1'], stopping_runs: ['r2'], reconciliation_required: [{ run_id: 'r2' }] };
   const { controller, n } = await setup({ api: async () => ({ automations: [], automation_cancellations: [cancellation] }) });
@@ -312,4 +149,12 @@ test('jobs status retains cancellation counts across refresh and state updates',
   assert.match(n('jobs-status').textContent, /1 runs cancelled; 1 still stopping; 1 actions need reconciliation/);
   controller.update({ automations: [], automation_cancellations: [{ ...cancellation, stopping_runs: [] }] });
   assert.match(n('jobs-status').textContent, /0 still stopping; 1 actions need reconciliation/);
+});
+
+test('New routine hands over to the one form, for the bot being looked at', async () => {
+  const h = await setup();
+  await h.controller.open('a'); await h.n('jobs-new').emit('click');
+  await h.controller.open(null); await h.n('jobs-new').emit('click');
+  assert.deepEqual(h.asked, ['a', null]);
+  assert.match(h.n('jobs-list').textContent, /Runs once/, 'schedules are in words, not cron');
 });

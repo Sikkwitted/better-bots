@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { needsPerson } from '../web/attention-alerts.js';
 const source = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const start = source.indexOf('let approvalsSnapshot =');
 const end = source.indexOf('\nfunction ', source.indexOf('function renderApprovals()') + 1);
@@ -12,7 +13,7 @@ function fixture(state, fail = '') {
     const node = { tag, text, dataset: {}, append() {}, replaceChildren() {}, addEventListener() {} };
     elements.push(node); return node;
   };
-  const context = vm.createContext({ state: { approvals: [], ...state }, el, $: () => el('div'), agentById: () => null,
+  const context = vm.createContext({ state: { approvals: [], ...state }, needsPerson, el, $: () => el('div'), agentById: () => null,
     crypto: { randomUUID: () => 'test-decision' },
     api: async (...args) => { calls.push(args); if (args[2].report_id === fail) throw Error('test failure'); },
     refresh: async () => { refreshed++; }, banner: message => errors.push(message),

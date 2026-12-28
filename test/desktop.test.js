@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Host } from '../src/host.js';
 import { ScriptedAdapter } from '../src/model/scripted-adapter.js';
@@ -165,6 +166,23 @@ test('the Xvfb backend spawns exactly the expected processes and screenshots aft
   assert.equal(path.basename(backend.shots), 'shots');
   await backend.shutdown();
   assert.ok(spawned.filter((s) => s === 'kill').length >= 3);
+});
+
+test('a peek reads the screen without starting it or leaving a file among the evidence', async () => {
+  let shots = 0, fail = false;
+  const backend = new XvfbDesktop({
+    dir: tmpDir(), spawn: () => ({ on() {}, kill() {} }), sleep: async () => {}, probe: async () => true,
+    execFile: async (command, args) => { if (command === 'scrot') { shots++; fs.writeFileSync(args.at(-1), 'PNG'); if (fail) throw new Error('display went away'); } return { stdout: '' }; },
+    browser: 'firefox', isolation: { kind: 'bwrap', bwrap: '/test/bwrap' },
+  });
+  assert.equal(await backend.peek(7), null, 'a desktop that is off stays off');
+  assert.equal(shots, 0);
+  await backend.ensureMonitor(7);
+  assert.equal(String(await backend.peek(7)), 'PNG');
+  fail = true;
+  await assert.rejects(backend.peek(7), /went away/);
+  assert.deepEqual(fs.readdirSync(backend.shots), []);
+  await backend.shutdown();
 });
 
 test('agents are told to browse with their real browser only when one exists and is theirs to use', async () => {

@@ -1,3 +1,4 @@
+import { returnsReasoning } from './model/openai-adapter.js';
 import fs from 'node:fs';
 import { recordUsage, totalUsage } from './services/usage-totals.js';
 import path from 'node:path';
@@ -202,6 +203,7 @@ export class Host {
     this.registry.onDelete = id => this.#retireAgent(id);
     this.roomTasks = new Map();
     this.roomSuperseded = new Map();
+    this.rooms.askedBy = (messageId) => { const m = this.messages.get(messageId); return m ? { agent_id: m.sender_id, run_id: m.parent_run_id ?? null } : null; };
     this.rooms.onBeforeComplete = (roomId, result) => { this.#retainRoom(roomId, result); this.#answerRoomSender(roomId, result); };
     this.rooms.onInvalidate = (roomId, epoch, reason) => this.scheduler.cancelRoom(roomId, epoch, reason);
 
@@ -343,7 +345,7 @@ export class Host {
   // ----------------------------------------------------------------- requests
 
   /** A person's request to one agent. The user lane is the highest-priority lane. */
-  userRequest({ agent_id, text = '', title = null, attachments = [], authorized_recipients = [] }) {
+  userRequest({ agent_id, text = '', title = null, via = null, attachments = [], authorized_recipients = [] }) {
     // Validate before writing anything: an unknown agent must not leave a
     // phantom transcript behind.
     for (const id of authorized_recipients) this.registry.get(id);
@@ -351,7 +353,7 @@ export class Host {
     const images = this.attachments.resolve(attachments);
     const entry = this.transcripts.append('agent', agent.id, { kind: 'user_message', text, ...(images.length ? { attachments: images } : {}) });
     return this.scheduler.enqueue({
-      agent_id: agent.id, lane: 'user', payload: { kind: 'user_request', text, ...(title ? { title } : {}), authorized_recipients, ...(images.length ? { attachments: images, user_message_id: entry.id } : {}) },
+      agent_id: agent.id, lane: 'user', payload: { kind: 'user_request', text, ...(title ? { title } : {}), ...(via ? { via } : {}), authorized_recipients, ...(images.length ? { attachments: images, user_message_id: entry.id } : {}) },
     });
   }
 
@@ -886,6 +888,7 @@ export class Host {
         recordUsage(usageRecords, fallbackCallId, { provenance: 'unknown' });
         const calls = [];
         let outputItems = null;
+        let reasoning = '';
         replies = []; // only the last message is the contribution; the rest was working out loud
         for await (const event of this.adapter.stream(messages, step < MAX_ROOM_STEPS - 1 ? tools : [], {
           agent_id: agent.id, run_id: run.id, system: rendered.system, payload: run.payload,
@@ -897,6 +900,7 @@ export class Host {
           if (event.type === 'text' && event.text) replies.push(event.text);
           if (event.type === 'tool_call' && tools.length) calls.push(this.adapter.normalizeToolCall(event));
           if (event.type === 'output_items') outputItems = event.items;
+          if (event.type === 'reasoning_carry') reasoning = event.text;
           if (event.type === 'usage' && event.usage?.call) {
             const callId = event.usage.call_id ?? fallbackCallId;
             if (callId !== fallbackCallId) usageRecords.delete(fallbackCallId);
@@ -914,7 +918,7 @@ export class Host {
             : { result: { ok: false, error: 'tool_not_available', message: 'This room can only read.' } };
           results.push({ call_id: call.id, name: call.name, output: record.result });
         }
-        messages = [...messages, { role: 'assistant', content: replies.join('\n'), tool_calls: calls, ...(outputItems ? { output_items: outputItems } : {}) }, { role: 'tool_results', results }];
+        messages = [...messages, { role: 'assistant', content: replies.join('\n'), tool_calls: calls, ...(outputItems ? { output_items: outputItems } : {}), ...(reasoning ? { reasoning } : {}) }, { role: 'tool_results', results }];
       }
     } catch (err) {
       if (current()) throw err;
@@ -979,6 +983,13 @@ export class Host {
       agent, payload, registry: this.registry, transcripts: this.transcripts,
       memory: this.memory, tools: this.tools, workflows: this.workflows,
       imageStore: this.attachments, browser_live: this.computer.backend.kind !== 'placeholder',
+      carry: {
+        window: contextWindowFor(agent.profile),
+        withReasoning: returnsReasoning(agent.profile.model_provider ?? this.adapter.fallback ?? this.adapter.provider),
+        // Work the person cancelled, and mail that was withdrawn, stay out of the prompt.
+        mayCarry: (id, mail) => !this.scheduler.isRunCancelled({ id, payload: this.scheduler.durableRuns().find((r) => r.id === id)?.payload ?? {} })
+          && mail.every((m) => { const envelope = this.messages.get(m.message_id); return envelope ? this.messages.isLive(envelope) : this.registry.has(m.sender_id); }),
+      },
       scopes: [{ scope: 'project', owner_id: this.project_id }, { scope: 'user', owner_id: 'user' }],
     });
     if (payload.kind === 'agent_wake') {
@@ -1013,6 +1024,7 @@ export class Host {
       if (signal.aborted) { interrupted = true; break; }
       const calls = [];
       const stepTexts = [];
+      let stepReasoning = '';
       const fallbackCallId = `${run.id}:${step}`;
       let pendingReasoning = '';
       const flushReasoning = () => {
@@ -1056,6 +1068,8 @@ export class Host {
             // The model proposes, the host commits.
             this.#commitMemory(agent, event);
             committedMemory = true;
+          } else if (event.type === 'reasoning_carry') {
+            stepReasoning = event.text;
           } else if (event.type === 'output_items') {
             outputItems = event.items;
           } else if (event.type === 'usage' && event.usage?.call) {
@@ -1133,7 +1147,7 @@ export class Host {
       // `tool_results` into its own wire format; the host stays provider-neutral.
       messages = [
         ...messages,
-        { role: 'assistant', content: stepTexts.join('\n'), tool_calls: calls, ...(outputItems ? { output_items: outputItems } : {}) },
+        { role: 'assistant', content: stepTexts.join('\n'), tool_calls: calls, ...(outputItems ? { output_items: outputItems } : {}), ...(stepReasoning ? { reasoning: stepReasoning } : {}) },
         { role: 'tool_results', results },
       ];
       // Screen receipts name a host-owned file; give the model the pixels too.

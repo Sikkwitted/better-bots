@@ -54,6 +54,17 @@ try {
   await shot(page, 'today-dark');
   await page.emulateMedia({ colorScheme: 'light' }); await page.waitForTimeout(150); await shot(page, 'today-light');
 
+  // The site that refused Riley is folded away and not counted as waiting.
+  assert.equal(await page.locator('#approvals-count').textContent(), '1');
+  const quiet = page.locator('.quiet-notices');
+  assert.equal(await quiet.locator('summary').textContent(), '1 site wouldn’t open');
+  assert.equal(await quiet.locator('.card').isVisible(), false);
+  await quiet.locator('summary').click(); assert.equal(await quiet.locator('.card').isVisible(), true);
+  await shot(page, 'approvals-quiet');
+  await quiet.getByRole('button', { name: 'Dismiss all' }).click();
+  await quiet.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#approvals .card.blocked').count(), 1, 'dismissing them leaves the one that needs you');
+
   // Each row goes to the place that handles it.
   await section('Needs you').locator('.today-row').click();
   assert.equal(await page.evaluate(() => document.activeElement.closest('.card')?.querySelector('h2').textContent), 'Zed is stuck: login');
@@ -62,7 +73,14 @@ try {
   assert.equal(await page.locator('#today-panel').isVisible(), false);
   await page.locator('#open-today').click();
   assert.equal(await page.locator('#jobs-panel').isVisible(), false);
+  // Finished work opens as the work; the conversation is one more click. A failure goes straight there.
   await section('Finished').locator('.today-row', { hasText: 'Morning deals' }).click();
+  assert.match(await page.locator('#work-dialog .work-reader').textContent(), /Two good deals <img/);
+  await page.locator('#work-dialog').getByRole('button', { name: 'Go to chat' }).click();
+  assert.equal(await page.locator('#work-dialog').isVisible(), false);
+  assert.equal(await page.locator('#transcript').isVisible(), true);
+  await page.locator('#open-today').click();
+  await section('Finished').locator('.today-row.failed').click();
   assert.equal(await page.locator('#transcript').isVisible(), true);
   assert.equal(await page.locator('#composer').isVisible(), true);
   assert.equal(await page.locator('.chat-head').isVisible(), true);
@@ -90,6 +108,7 @@ try {
   await page.reload();
   await page.locator('#today-title').waitFor();
   await section('Finished').locator('.today-row').first().click();
+  await page.locator('#work-dialog').getByRole('button', { name: 'Go to chat' }).click();
   await page.reload();
   await page.locator('#composer').waitFor();
   await page.waitForTimeout(400);

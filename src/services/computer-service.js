@@ -10,6 +10,8 @@ import { PlaceholderDesktop } from './desktop-backend.js';
 // agents SHARE one sandbox computer; each active agent can be assigned its own
 // private desktop WINDOW. A private screen is not a private file system.
 
+const PEEK_MS = 2_000;
+
 export class ComputerService {
   constructor({ dir, clock, audit, computer_id = 'sandbox-1', window_count = 3, vnc_base = 'vnc://sandbox-1', backend = null, shell_isolation = 'process' }) {
     this.clock = clock;
@@ -25,6 +27,7 @@ export class ComputerService {
     this.userControllers = new Map();
     this.releases = new Map();
     this.viewers = new Map();
+    this.peeks = new Map();
     this.canPark = () => false;
     this.allocation = Promise.resolve();
   }
@@ -174,6 +177,29 @@ export class ComputerService {
 
   recoverReleases() {
     return Promise.allSettled(Object.values(this.doc.read().releasing ?? {}).map(a => this.releaseWindow(a.agent_id)));
+  }
+
+  canPeek(agentId) {
+    const assignment = this.doc.read().assignments[agentId];
+    return Boolean(assignment && this.backend.canPeek?.(assignment.window_index));
+  }
+
+  /**
+   * A look at a desktop that is already on, for the person watching. It must not count
+   * as use: no start-up, no last_seen (idle desktops still park), no log entry, and
+   * nothing saved among the screenshots kept as evidence.
+   */
+  async peek(agentId) {
+    const held = this.doc.read().assignments[agentId];
+    if (!held || !this.canPeek(agentId)) return null;
+    const key = `${agentId}:${held.window_index}:${held.owner_token}`;
+    const cached = this.peeks.get(agentId);
+    if (cached?.key === key && Date.now() - cached.at < PEEK_MS) return cached.image;
+    const image = this.backend.peek(held.window_index)
+      // The window may have changed hands while the picture was being taken.
+      .then((png) => (this.verifyOwner(agentId, held.window_index, held.owner_token) ? png : null)).catch(() => null);
+    this.peeks.set(agentId, { key, at: Date.now(), image });
+    return image;
   }
 
   /** Ownership token is the assignment boundary. Without it, a window cannot be driven. */

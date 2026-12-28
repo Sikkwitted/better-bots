@@ -17,7 +17,9 @@
     <div class="brand"><strong>Better Bots</strong><small id="brand-version"></small><button id="open-app-settings" class="ghost" title="Plugins, AI providers and API keys, permissions">⚙ App settings</button></div>
     <div class="rail-main">
       <button id="open-today" type="button" class="ghost" aria-controls="today-panel" aria-expanded="false">Today</button>
+      <button id="open-live" type="button" class="ghost" aria-controls="live-panel" aria-expanded="false">Live</button>
       <button id="new-team" type="button" class="primary" aria-controls="start-panel" aria-expanded="false">New team</button>
+      <button id="quick-ask" type="button" class="quick-open" aria-keyshortcuts="Control+K Meta+K"><span>Quick ask</span><kbd>Ctrl K</kbd></button>
     </div>
     <header class="rail-head" id="pinned-head" hidden><h1>Pinned</h1></header>
     <ul id="pinned-list" class="list" hidden></ul>
@@ -137,51 +139,23 @@
       <div class="jobs-toolbar">
         <h2 id="jobs-heading" class="jobs-heading">Routines</h2>
         <div class="row">
-          <button id="jobs-new" type="button" class="primary" aria-controls="jobs-form" aria-expanded="false">New routine</button>
+          <button id="jobs-new" type="button" class="primary">New routine</button>
           <button id="jobs-refresh" type="button" class="ghost">Refresh</button>
           <button id="jobs-close" type="button" class="ghost">Close</button>
         </div>
       </div>
-      <p class="jobs-note">App-managed scheduled bot prompts — not OS cron. The host must be running to dispatch them. Viewing routines never runs them.</p>
+      <p class="jobs-note">Routines run on their own while Better Bots is running. Looking at them here never starts one.</p>
       <p id="jobs-status" class="jobs-note" role="status" aria-live="polite"></p>
       <p id="jobs-error" class="jobs-error" role="alert" hidden></p>
-      <form id="jobs-form" class="jobs-form" hidden>
-        <h3>New scheduled prompt</h3>
-        <div class="jobs-form-grid">
-          <label class="jobs-field" for="job-agent_id">Bot<select id="job-agent_id" name="agent_id" required></select></label>
-          <label class="jobs-field" for="job-name">Name<input id="job-name" name="name" required autocomplete="off" placeholder="Morning check-in"></label>
-        </div>
-        <label class="jobs-field" for="job-text">Prompt<textarea id="job-text" name="text" rows="3" required placeholder="What should this bot do?"></textarea></label>
-        <label class="jobs-field" for="job-schedule">Schedule<select id="job-schedule" name="schedule">
-          <option value="once">Once</option><option value="interval">Interval</option><option value="cron">Cron (five fields)</option>
-        </select></label>
-        <div id="jobs-once-fields" class="jobs-schedule-fields">
-          <label class="jobs-field" for="job-due_at">First run (UTC)<input id="job-due_at" name="due_at" type="datetime-local" required aria-describedby="job-start-note"></label>
-          <p id="job-start-note" class="jobs-note">Choose an explicit future date and time in UTC. Intervals repeat from this start; they do not follow daylight saving time.</p>
-        </div>
-        <div id="jobs-interval-fields" class="jobs-schedule-fields" hidden>
-          <label class="jobs-field" for="job-minutes">Every (minutes)<input id="job-minutes" name="minutes" type="number" min="1" step="any" value="60" disabled required></label>
-        </div>
-        <div id="jobs-cron-fields" class="jobs-schedule-fields" hidden>
-          <div class="jobs-form-grid">
-            <label class="jobs-field" for="job-cron">Cron expression<input id="job-cron" name="cron" placeholder="0 7 * * 1-5" autocomplete="off" disabled required aria-describedby="job-cron-note"></label>
-            <label class="jobs-field" for="job-timezone">Time zone<input id="job-timezone" name="timezone" value="UTC" placeholder="America/Chicago" autocomplete="off" disabled required></label>
-          </div>
-          <p id="job-cron-note" class="jobs-note">Minute · hour · day of month · month · day of week. Named time zones follow daylight saving time; the next matching minute may be soon.</p>
-        </div>
-        <label class="jobs-consent" for="job-consent"><input id="job-consent" name="consent" type="checkbox" required> I authorize automatic bot work on this schedule, including potentially paid model and tool usage.</label>
-        <p id="jobs-form-error" class="jobs-error" role="alert" hidden></p>
-        <div class="jobs-form-actions">
-          <button id="jobs-save" type="submit" class="primary">Create routine</button>
-          <button id="jobs-cancel" type="button" class="ghost">Cancel</button>
-        </div>
-      </form>
       <div id="jobs-list" class="jobs-list" aria-label="Routines"></div>
       <p class="jobs-note">Dispatch count means queued runs, not successful completions. Removing a routine stops future scheduling; already queued or active runs are unaffected.</p>
     </section>
 
     <!-- What finished, what needs you, what runs next. Filled in by today.js. -->
     <section id="today-panel" class="today-panel" hidden aria-labelledby="today-title"></section>
+
+    <!-- The team at their desks, as it happens. Filled in by live-team.js. -->
+    <section id="live-panel" class="live-panel" hidden aria-labelledby="live-title"></section>
 
     <!-- One sentence builds a team. Filled in by start-panel.js. -->
     <section id="start-panel" class="start-panel" hidden aria-labelledby="start-title"></section>
@@ -200,8 +174,8 @@
     <form id="composer" class="composer">
       <button type="button" id="jump-latest" class="jump-latest" hidden>↓ Jump to latest</button>
       <div class="composer-modes">
-        <label><input type="radio" name="mode" value="user" checked> As the user</label>
-        <label><input type="radio" name="mode" value="peer"> As a teammate</label>
+        <label class="advanced-only"><input type="radio" name="mode" value="user" checked> As the user</label>
+        <label class="advanced-only"><input type="radio" name="mode" value="peer"> As a teammate</label>
         <div class="quick-reasoning"><label for="quick-reasoning">Reasoning</label><select id="quick-reasoning" aria-describedby="quick-reasoning-note"></select><span id="quick-reasoning-note" class="sr-only"></span></div>
         <select id="peer-from" hidden aria-label="Sender"></select>
         <select id="peer-priority" hidden aria-label="Priority">
@@ -289,6 +263,7 @@
       <button type="button" data-settings-page="providers">AI providers</button>
       <button type="button" data-settings-page="permissions">Permissions</button>
       <button type="button" data-settings-page="activity">Activity</button>
+      <label class="advanced-switch" title="Shows model names, and lets you message a bot as one of its teammates"><input type="checkbox" id="advanced-toggle"> Advanced</label>
     </nav>
     <div class="settings-content">
       <section data-settings-section="plugins"><h2>Plugins</h2><p class="hint">Connect services to give your bots more capabilities.</p><label class="plugin-search-label" for="plugin-search">Find a plugin<input id="plugin-search" type="search" placeholder="Search by name or capability…" autocomplete="off"></label><button id="toggle-plugins" hidden aria-expanded="true">Connect</button><div id="plugins" class="providers"></div></section>
@@ -299,6 +274,9 @@
   </div>
   <footer class="app-settings-footer"><button type="button" id="close-app-settings-footer" class="ghost">Close settings</button></footer>
 </dialog>
+<dialog id="quick-dialog" class="quick-dialog" aria-label="Quick ask"></dialog>
+<div id="quick-notice" class="quick-notice" role="status" hidden></div>
+<dialog id="work-dialog" class="work-dialog" aria-labelledby="work-title"></dialog>
 <dialog id="workflow-manager" aria-label="Manage desks"></dialog>
 <dialog id="explain-dialog" aria-label="Run details"></dialog>
 <dialog id="autonomy-notice" aria-labelledby="autonomy-notice-title">

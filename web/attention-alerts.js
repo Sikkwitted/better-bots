@@ -4,13 +4,20 @@
 // switched to another window. This file only decides WHAT to announce, from
 // two consecutive /api/state snapshots, so it can be tested without a browser.
 
+const ONLY_A_PERSON = new Set(['captcha', 'login', 'payment', 'consent']);
+/**
+ * Whether a blocker report asks something of the person. A site refusing a bot does
+ * not: the bot carries on. A sign-in does, and so does anything a bot raised itself.
+ */
+export const needsPerson = (report) => !report.automatic || ONLY_A_PERSON.has(report.reason);
+
 /** The parts of the console state that announcements are computed from. */
 export function attentionSnapshot(state) {
   return {
-    agents: (state.agents ?? []).map((a) => ({ id: a.id, name: a.name, run: a.active_run ? { id: a.active_run.id, lane: a.active_run.lane } : null })),
+    agents: (state.agents ?? []).map((a) => ({ id: a.id, name: a.name, run: a.active_run ? { id: a.active_run.id, lane: a.active_run.lane, ...(a.active_run.payload?.via === 'desktop' ? { elsewhere: true } : {}) } : null })),
     approvals: (state.approvals ?? []).map((r) => ({ id: r.id, agent_id: r.agent_id, request: r })),
-    blocked: (state.blocked ?? []).filter((b) => !b.resolved_at).map((b) => ({ id: b.id, agent_id: b.agent_id, detail: b.detail ?? b.reason ?? '' })),
-    attention: (state.approvals?.length ?? 0) + (state.blocked ?? []).filter((b) => !b.resolved_at).length,
+    blocked: (state.blocked ?? []).filter((b) => !b.resolved_at && needsPerson(b)).map((b) => ({ id: b.id, agent_id: b.agent_id, detail: b.detail ?? b.reason ?? '' })),
+    attention: (state.approvals?.length ?? 0) + (state.blocked ?? []).filter((b) => !b.resolved_at && needsPerson(b)).length,
   };
 }
 
@@ -34,7 +41,8 @@ export function attentionChanges(previous, next, { describeApproval = (r) => r.t
   }
   // Only a turn the person asked for: background routines finishing are not a summons.
   for (const before of previous.agents) {
-    if (before.run?.lane !== 'user') continue;
+    // The desktop's quick-ask box announces its own.
+    if (before.run?.lane !== 'user' || before.run.elsewhere) continue;
     const now = next.agents.find((a) => a.id === before.id);
     if (now && now.run?.id === before.run.id) continue;
     out.push({ key: `finished:${before.run.id}`, agent_id: before.id, title: `${name(before.id)} finished`, body: 'The reply is ready.' });

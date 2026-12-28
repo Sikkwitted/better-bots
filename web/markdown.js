@@ -5,6 +5,9 @@
 const SAFE_LINK = /^(https?:|mailto:)/i;
 const MAX_RENDERED = 60_000;
 
+/** The cells of one table row. `\\|` is a bar inside a cell. */
+const cells = (line) => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'));
+
 /** Split text into blocks: fenced code, headings, lists, quotes, rules, paragraphs. */
 export function parseBlocks(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
@@ -27,6 +30,19 @@ export function parseBlocks(text) {
     const heading = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading) { flush(); blocks.push({ type: 'heading', level: heading[1].length, text: heading[2] }); continue; }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); blocks.push({ type: 'hr' }); continue; }
+    // A table is a row of cells with a row of dashes under it.
+    if (line.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '') && lines[i + 1].includes('|') && cells(line).length === cells(lines[i + 1]).length) {
+      flush();
+      const table = { type: 'table', head: cells(line), rows: [] };
+      let j = i + 2;
+      for (; j < lines.length && lines[j].trim() && lines[j].includes('|'); j++) {
+        const row = cells(lines[j]).slice(0, table.head.length);
+        table.rows.push([...row, ...Array(table.head.length - row.length).fill('')]);
+      }
+      blocks.push(table);
+      i = j - 1;
+      continue;
+    }
     const item = line.match(/^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/);
     if (item) {
       flush();
@@ -139,6 +155,13 @@ export function renderMarkdown(doc, text, { onCopyCode = null } = {}) {
       node = doc.createElement(block.ordered ? 'ol' : 'ul');
       if (block.ordered && block.start !== 1) node.start = block.start;
       for (const item of block.items) { const li = doc.createElement('li'); appendInline(doc, li, parseInline(item)); node.append(li); }
+    } else if (block.type === 'table') {
+      node = doc.createElement('div'); node.className = 'md-table';
+      const table = doc.createElement('table');
+      const row = (values, tag) => { const tr = doc.createElement('tr'); for (const value of values) { const cell = doc.createElement(tag); appendInline(doc, cell, parseInline(value)); tr.append(cell); } return tr; };
+      const thead = doc.createElement('thead'); thead.append(row(block.head, 'th'));
+      const tbody = doc.createElement('tbody'); for (const values of block.rows) tbody.append(row(values, 'td'));
+      table.append(thead, tbody); node.append(table);
     } else if (block.type === 'quote') {
       node = doc.createElement('blockquote'); appendInline(doc, node, parseInline(block.text));
     } else if (block.type === 'hr') {

@@ -68,9 +68,16 @@ export function sandboxTools({ workspace, files = new SharedFileService({ worksp
       input_schema: { type: 'object', required: ['path', 'content'], properties: {
         path: { type: 'string' }, content: { type: 'string' }, expected_revision: { type: 'string' }, operation_id: { type: 'string' },
       } },
-      handler: ({ agent, input }) => files.execute(agent.id, {
-        ...input, path: workspacePath(input.path), action: 'write', operation_id: input.operation_id ?? (workspacePath(input.path).startsWith(`agents/${agent.id}/`) ? randomUUID() : undefined),
-      }),
+      async handler({ agent, input }) {
+        const target = workspacePath(input.path);
+        const own = `agents/${agent.id}/`;
+        const result = await files.execute(agent.id, { ...input, path: target, action: 'write', operation_id: input.operation_id ?? (target.startsWith(own) ? randomUUID() : undefined) });
+        // A bare file name means the shared folder here but the bot's own folder in its
+        // shell. The refusal has to say so, or the bot believes it saved something.
+        return result?.error === 'operation_id_required'
+          ? { ...result, message: `Nothing was saved. "${target}" is in the shared folder. For your own file, write to "${own}${target.split('/').at(-1)}". To write the shared one, add expected_revision and operation_id.` }
+          : result;
+      },
     },
     {
       name: 'SandboxUpdateJson',

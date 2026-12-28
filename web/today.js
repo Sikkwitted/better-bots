@@ -41,7 +41,7 @@ export function routineWhen(routine, zone = Intl.DateTimeFormat().resolvedOption
 }
 
 /** The home screen. Reads /api/today; every action opens the place that already handles it. */
-export function createTodayPanel({ panel, api, face, getAgent, describeApproval, onVisibility, onOpenAgent, onReview, onRoutines }) {
+export function createTodayPanel({ panel, api, face, getAgent, describeApproval, onVisibility, onOpenAgent, onWatch, onReview, onRoutines, onOpenWork, card }) {
   const doc = panel.ownerDocument;
   const SEEN = 'better-bots-today-seen';
   const node = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; };
@@ -52,7 +52,7 @@ export function createTodayPanel({ panel, api, face, getAgent, describeApproval,
   const readSeen = () => { try { return Number(localStorage.getItem(SEEN)) || 0; } catch { return 0; } };
   const markSeen = (iso) => { try { localStorage.setItem(SEEN, String(Date.parse(iso))); } catch { /* private window: everything just stays new */ } };
 
-  function row({ agent, title, text, side, cls = '', onclick, fresh = false }) {
+  function row({ agent, title, text, side, cls = '', onclick, fresh = false, below = null }) {
     const item = node('li');
     const button = node('button', `today-row ${cls}`.trim()); button.type = 'button'; button.onclick = onclick;
     const words = node('span', 'today-words');
@@ -61,6 +61,7 @@ export function createTodayPanel({ panel, api, face, getAgent, describeApproval,
     words.append(head, node('span', null, text));
     button.append(face(agent, 40), words, node('span', 'today-side', side));
     item.append(button);
+    if (below) item.append(below);
     return item;
   }
   function section(title, rows, footer) {
@@ -77,13 +78,15 @@ export function createTodayPanel({ panel, api, face, getAgent, describeApproval,
     const name = (id) => getAgent(id)?.name ?? 'A bot';
     const needs = today.needs.map((n) => row({
       agent: getAgent(n.agent_id), cls: 'needs', side: 'Review', onclick: () => onReview(n),
-      title: n.kind === 'approval' ? `${name(n.agent_id)} needs your OK` : n.kind === 'blocked' ? `${name(n.agent_id)} is stuck` : 'Something was interrupted',
+      title: n.kind === 'approval' ? `${name(n.agent_id)} needs your OK` : n.kind === 'blocked' ? `${name(n.agent_id)} ${n.reason === 'other' ? 'hit a problem' : 'is stuck'}` : 'Something was interrupted',
       text: n.kind === 'approval' ? describeApproval(n, name(n.agent_id)) : n.kind === 'blocked' ? n.detail : n.memory ? 'A memory may not have been saved.' : 'A task may not have finished. Nothing was retried.',
     }));
-    const working = today.working.map((id) => row({ agent: getAgent(id), title: name(id), text: 'Working on it', side: 'Watch', onclick: () => onOpenAgent(id) }));
+    const working = today.working.map((id) => row({ agent: getAgent(id), title: name(id), text: 'Working on it', side: 'Watch', onclick: () => onWatch(id) }));
     const finished = today.finished.map((f) => row({
       agent: getAgent(f.agent_id), cls: f.ok ? '' : 'failed', title: f.title, fresh: Date.parse(f.at) > seenBefore,
-      text: f.ok ? f.summary : `Didn’t finish: ${f.summary}`, side: whenText(f.at, now), onclick: () => onOpenAgent(f.agent_id),
+      text: f.ok ? f.summary : `Didn’t finish: ${f.summary}`, side: whenText(f.at, now),
+      // What went wrong is in the conversation; what went right is the work itself.
+      onclick: () => (f.ok ? onOpenWork(f.id) : onOpenAgent(f.agent_id)), below: f.ok ? card(f) : null,
     }));
     const next = today.next.map((n) => row({
       agent: getAgent(n.agent_id), title: n.name, text: `${name(n.agent_id)} · ${routineWhen(n)}`,
@@ -95,11 +98,12 @@ export function createTodayPanel({ panel, api, face, getAgent, describeApproval,
     body.append(title, node('p', 'today-summary', daySummary(today, now)),
       ...[section('Needs you', needs), section('Working now', working), section('Finished', finished), section('Up next', next, more)].filter(Boolean));
     // A live refresh must not drop the keyboard's place or scroll back to the top.
-    const held = [...panel.querySelectorAll('.today-row')].indexOf(doc.activeElement);
+    const stops = () => [...panel.querySelectorAll('button, a')];
+    const held = stops().indexOf(doc.activeElement);
     const scroll = panel.scrollTop;
     panel.replaceChildren(body);
     panel.scrollTop = scroll;
-    if (held >= 0) panel.querySelectorAll('.today-row')[held]?.focus();
+    if (held >= 0) stops()[held]?.focus();
   }
 
   async function load() {

@@ -9,6 +9,9 @@ import { createWorkflowPanel } from './workflows.js';
 import { avatarImage, normalizeShape, normalizeStyle, normalizeColor, normalizeHair, hairOptions, COLORS, SHAPE_NAMES, STYLES, HAIRS } from './avatar.js';
 import { encodeModelChoice, decodeModelChoice, modelOptions, modelLabel, modelCatalogStatus, createModelCatalog, providerStatus } from './model-picker.js';
 import { createTodayPanel, hasToday } from './today.js';
+import { createLivePanel } from './live-team.js';
+import { createQuickAsk } from './quick-ask.js';
+import { createWorkViewer, workCard } from './finished-work.js';
 import { createStartPanel } from './start-panel.js';
 import { ImageAttachmentDraft, captureComposerSubmission, requestForSubmission, restoreFailedText, attachmentQueueNote, renderAttachmentGallery } from './image-attachments.js';
 import { createJobsPanel } from './jobs.js';
@@ -17,7 +20,7 @@ import { createDesktopViewer } from './desktop-viewer.js';
 import { orderProviders, providerTitle, PROVIDER_COPY, missingSuggestions } from './provider-copy.js';
 import { ZONE_COPY, MODE_COPY, zoneTitle, describeRequest, standingRuleHelp, OUTCOME_TOAST } from './permission-copy.js';
 import { renderMarkdown } from './markdown.js';
-import { attentionSnapshot, attentionChanges } from './attention-alerts.js';
+import { attentionSnapshot, attentionChanges, needsPerson } from './attention-alerts.js';
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -120,12 +123,13 @@ function banner(text, bad = false) {
 
 const jobs = createJobsPanel({
   panel: $('#jobs-panel'), api, getAgents: () => state.agents,
+  onNew: (id) => workflows.open($('#jobs-new'), { newRoutineFor: id ?? (state.selectedKind === 'agent' && agentById(state.selected) ? state.selected : state.agents[0]?.id) }),
   onVisibilityChange(visible, agentId, returnFocus) {
     $('#all-jobs').setAttribute('aria-expanded', String(visible && !agentId));
     $('#open-jobs').setAttribute('aria-expanded', String(visible && !!agentId));
     $('#transcript').hidden = visible;
     $('#composer').hidden = visible;
-    if (visible) { startPanel.close(); todayPanel.close(); $('#transcript').hidden = true; $('#composer').hidden = true; closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    if (visible) { startPanel.close(); todayPanel.close(); livePanel.close(); $('#transcript').hidden = true; $('#composer').hidden = true; closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
     else { renderHead(); if (returnFocus && !agentId) showPane('agents'); }
   },
 });
@@ -133,7 +137,7 @@ const startPanel = createStartPanel({
   panel: $('#start-panel'), api, face: agentFace,
   onVisibility(visible) {
     $('#new-team').setAttribute('aria-expanded', String(visible));
-    if (visible) { jobs.close(false); todayPanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    if (visible) { jobs.close(false); todayPanel.close(); livePanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
     $('#transcript').hidden = visible;
     $('#composer').hidden = visible;
   },
@@ -153,17 +157,29 @@ const todayView = {
   read() { try { return sessionStorage.getItem('better-bots-view') === 'today'; } catch { return false; } },
   save(open) { try { sessionStorage.setItem('better-bots-view', open ? 'today' : 'chat'); } catch { /* storage is off: a reload shows the chat */ } },
 };
+const workViewer = createWorkViewer({
+  dialog: $('#work-dialog'), api, getAgent: agentById,
+  renderText: (text) => renderMarkdown(document, text, { onCopyCode: copyText }),
+  onOpenAgent: (id) => { if (agentById(id)) select('agent', id); },
+  onChanged: () => void refresh().catch(() => { /* the next refresh tries again */ }),
+});
+const openWork = (id, options) => workViewer.open(id, options).catch((error) => banner(`Could not open it: ${error.message}`, true));
+const finishedCard = (work) => workCard(document, work, {
+  name: (id) => agentById(id)?.name ?? 'A bot',
+  onOpen: (path) => openWork(work.id, { path }), onRepeat: () => openWork(work.id, { repeat: true }),
+});
 const todayPanel = createTodayPanel({
   panel: $('#today-panel'), api, face: agentFace, getAgent: agentById,
   describeApproval: (request, name) => describeRequest(request, name).headline,
   onVisibility(visible) {
     todayView.save(visible);
     $('#open-today').setAttribute('aria-expanded', String(visible));
-    if (visible) { jobs.close(false); startPanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    if (visible) { jobs.close(false); startPanel.close(); livePanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
     $('#transcript').hidden = visible;
     $('#composer').hidden = visible;
   },
   onOpenAgent: (id) => { if (agentById(id)) select('agent', id); },
+  onWatch: (id) => showLive(agentById(id)?.desk ?? ''),
   // The card with the evidence and the buttons already exists; bring the person to it.
   onReview(item) {
     if (layout.right === 'collapsed') { layout.right = 'open'; saveLayout(); applyRails(); }
@@ -173,10 +189,30 @@ const todayPanel = createTodayPanel({
     card?.querySelector('button')?.focus({ preventScroll: true });
   },
   onRoutines: () => jobs.open(null, $('#open-today')),
+  onOpenWork: (id) => openWork(id), card: finishedCard,
 });
+const livePanel = createLivePanel({
+  panel: $('#live-panel'), api, face: agentFace, getAgent: agentById,
+  onVisibility(visible) {
+    $('#open-live').setAttribute('aria-expanded', String(visible));
+    if (visible) { jobs.close(false); startPanel.close(); todayPanel.close(); closeSettings(); closeMemory(); $('#thoughts').hidden = true; showPane('chat'); }
+    $('#transcript').hidden = visible;
+    $('#composer').hidden = visible;
+  },
+  onOpenAgent: (id) => { if (agentById(id)) select('agent', id); },
+  onNewTeam: () => startPanel.open(),
+});
+const showLive = (desk = null) => livePanel.open(desk).catch((error) => banner(`Could not load the live view: ${error.message}`, true));
 const showToday = () => todayPanel.open().catch((error) => banner(`Could not load Today: ${error.message}`, true));
 const confirmDiscardSettings = () => !agentSettingsDirty() || confirm('Discard unsaved bot settings?');
+const quickAsk = createQuickAsk({
+  dialog: $('#quick-dialog'), notice: $('#quick-notice'), api,
+  onAsked: () => { offerNotifications(); void refresh().catch(() => { /* the next refresh tries again */ }); },
+  onOpenWork: (id) => openWork(id), onOpenAgent: (id) => { if (agentById(id)) select('agent', id); },
+});
+$('#quick-ask').onclick = () => void quickAsk.open();
 $('#open-today').onclick = () => { if (todayPanel.isOpen) todayPanel.close(); else if (confirmDiscardSettings()) showToday(); };
+$('#open-live').onclick = () => { if (livePanel.isOpen) livePanel.close(); else if (confirmDiscardSettings()) showLive(); };
 $('#new-team').onclick = () => { if (startPanel.isOpen) startPanel.close(); else if (confirmDiscardSettings()) startPanel.open(); };
 $('#all-jobs').onclick = (event) => { if (confirmDiscardSettings()) jobs.open(null, event.currentTarget); };
 $('#open-jobs').onclick = (event) => {
@@ -235,7 +271,7 @@ async function refresh(reconcileJobs = true) {
   renderPermissions();
   renderHead();
   renderComposer();
-  todayPanel.refresh().catch(() => { /* the next refresh tries again */ });
+  for (const panel of [todayPanel, livePanel]) panel.refresh().catch(() => { /* the next refresh tries again */ });
   // Reasoning deltas do not emit audit events. Poll the conversation as well
   // as status so the in-flight reasoning remains visible before the answer.
   clearTimeout(liveTick);
@@ -414,15 +450,18 @@ let subscriptionPanel = null;
 async function renderProviders() {
   const box = $('#providers');
   if (box.hidden) return;
-  subscriptionPanel?.dispose();
-  box.replaceChildren();
   let providers;
   try {
     ({ providers } = await api('GET', '/api/providers'));
   } catch (err) {
+    subscriptionPanel?.dispose();
+    box.replaceChildren();
     box.append(el('p', 'hint', err.message));
     return;
   }
+  // Cleared only once there is something to show: no blank flash, no doubled list.
+  subscriptionPanel?.dispose();
+  box.replaceChildren();
 
   for (const provider of orderProviders([...providers])) {
     const copy = PROVIDER_COPY[provider.id] ?? {};
@@ -1345,6 +1384,7 @@ function select(kind, id) {
   jobs.close(false);
   startPanel.close();
   todayPanel.close();
+  livePanel.close();
   state.selectedKind = kind;
   state.selected = id;
   renderAgents();
@@ -1498,7 +1538,9 @@ function renderHeadContents() {
     ? modelLabel(agent.model, agent.model_provider, modelCatalog.data.providers)
     : (state.live ? state.model : null);
   title.querySelector('strong').textContent = agent?.name ?? '—';
-  title.querySelector('small').textContent = [agent?.role, modelName].filter(Boolean).join(' · ');
+  const under = title.querySelector('small');
+  under.textContent = agent?.role ?? '';
+  if (modelName) under.append(el('span', 'advanced-only', `${agent?.role ? ' · ' : ''}${modelName}`));
   $('#thoughts').hidden = true;
 
   if (state.desks?.some(d => d.name === (agent?.desk ?? '') && d.enabled === false)) {
@@ -1564,7 +1606,7 @@ function renderHeadContents() {
     }
   }
   // The agent's own model, not the host's, or the chip lies about a pinned agent.
-  const modelChip = el('span', 'chip', state.live ? modelName : 'stand-in replies');
+  const modelChip = el('span', `chip${state.live ? ' advanced-only' : ''}`, state.live ? modelName : 'stand-in replies');
   modelChip.title = modelChip.textContent;
   meta.append(modelChip);
   const u = agent?.usage_24h;
@@ -1657,7 +1699,7 @@ async function loadTranscript() {
   const keep = view.scrollTop;
   const agent = agentById(selected);
   const roomStatus = kind === 'room' ? roomProgress(state.rooms.find(room => room.id === selected), state.agents, state.approvals, state.desks) : null;
-  const snapshot = JSON.stringify([entries, Boolean(activeRun), roomStatus, before, page.has_more]);
+  const snapshot = JSON.stringify([entries, Boolean(activeRun), roomStatus, before, page.has_more, page.work ?? null]);
   if (sameView && snapshot === transcriptSnapshot) { followTranscript(); return; }
   transcriptSnapshot = snapshot;
   view.dataset.owner = owner;
@@ -1691,9 +1733,15 @@ async function loadTranscript() {
   // Tool calls and results are the work, not the conversation. Each run of them
   // folds under one "Working" line, collapsed unless it is still happening.
   const groups = groupChatActivity(entries);
+  // Finished work gets its card under the last thing the bot said about it.
+  const cards = new Map();
+  for (const work of page.work ?? []) { const said = entries.findLast((e) => e.kind === 'agent_text' && e.run_id === work.id); if (said) cards.set(said, work); }
   groups.forEach((group, i) => {
     if (!group.work) {
-      for (const entry of group.entries) { const node = renderEntry(entry); if (node) fragment.append(node); }
+      for (const entry of group.entries) {
+        const node = renderEntry(entry); if (node) fragment.append(node);
+        if (cards.has(entry)) fragment.append(finishedCard(cards.get(entry)));
+      }
       return;
     }
     // Tool work is folded by default, live or not; the summary says "Working"
@@ -1843,7 +1891,7 @@ function renderEntry(e) {
     case 'user_message': return bubble('from-user', 'You', e.text, null, e.attachments);
 
     case 'agent_text': {
-      const node = bubble('from-agent', e.model ? `${agent?.name ?? 'Bot'} · ${modelLabel(e.model, e.model_provider, modelCatalog.data.providers)}` : (agent?.name ?? 'Bot'), e.text, agent ? agentFace(agent, 44) : null, [], { markdown: true });
+      const node = bubble('from-agent', agent?.name ?? 'Bot', e.text, agent ? agentFace(agent, 44) : null, [], { markdown: true, model: e.model ? modelLabel(e.model, e.model_provider, modelCatalog.data.providers) : null });
       node.querySelector('.body').style.setProperty('--c', agent?.color ?? '#8b5cf6');
       return node;
     }
@@ -1853,7 +1901,7 @@ function renderEntry(e) {
       const from = agentById(e.sender_id);
       if (e.system) return event('note', 'ROOM', e.text);
       const name = from?.name ?? e.sender_id;
-      const node = bubble('from-agent', e.model && e.model_provider ? `${name} · ${modelLabel(e.model, e.model_provider, modelCatalog.data.providers)}` : name, e.text, from ? agentFace(from, 44) : null, [], { markdown: true });
+      const node = bubble('from-agent', name, e.text, from ? agentFace(from, 44) : null, [], { markdown: true, model: e.model && e.model_provider ? modelLabel(e.model, e.model_provider, modelCatalog.data.providers) : null });
       node.querySelector('.body').style.setProperty('--c', from?.color ?? '#8b5cf6');
       return node;
     }
@@ -1935,11 +1983,12 @@ function peerLine(from, to, e, verb) {
   return details;
 }
 
-function bubble(cls, by, text, face = null, attachments = [], { markdown = false } = {}) {
+function bubble(cls, by, text, face = null, attachments = [], { markdown = false, model = null } = {}) {
   const node = el('div', `msg ${cls}`);
   const label = el('div', 'by');
   if (face) label.append(face);
   label.append(el('span', null, by));
+  if (model) label.append(el('span', 'by-model advanced-only', ` · ${model}`));
   let body;
   if (markdown && text) {
     body = el('div', 'body md');
@@ -2003,8 +2052,11 @@ function renderApprovals() {
   if (approvalSaving || snapshot === approvalsSnapshot) return;
   approvalsSnapshot = snapshot;
   const box = $('#approvals');
+  const noticesOpen = Boolean(box.querySelector?.('.quiet-notices')?.open);
   box.replaceChildren();
-  const blocked = state.blocked ?? [];
+  const blocked = (state.blocked ?? []).filter(needsPerson);
+  // Sites that refused a bot: worth knowing, nothing to decide, so never counted as waiting.
+  const notices = (state.blocked ?? []).filter((report) => !needsPerson(report));
   // Cards live in a pane a phone may not be showing; the tab says how many wait.
   const waiting = (state.reconciliation?.length ?? 0) + state.approvals.length + blocked.length + (state.logCorruption?.length ? 1 : 0);
   const count = $('#approvals-count');
@@ -2014,7 +2066,7 @@ function renderApprovals() {
   badge.textContent = waiting;
   if (waiting === 0) {
     box.append(el('p', 'hint', 'Nothing is waiting on you.'));
-    return;
+    if (!notices.length) return;
   }
   // Stuck agents first: a CAPTCHA or login is only ever cleared by a person.
   if (state.logCorruption?.length) {
@@ -2074,12 +2126,21 @@ function renderApprovals() {
     details.append(outcome, evidence, save);
     card.append(clear); box.append(card);
   }
-  for (const report of blocked) {
+  let quiet = null;
+  if (notices.length) {
+    quiet = el('details', 'quiet-notices');
+    quiet.open = noticesOpen;
+    const dismissAll = el('button', 'ghost', 'Dismiss all');
+    dismissAll.type = 'button';
+    dismissAll.onclick = () => clearItems([], [...notices], dismissAll);
+    quiet.append(el('summary', null, notices.length === 1 ? '1 site wouldn’t open' : `${notices.length} sites wouldn’t open`), el('p', 'hint', 'The bots carried on without them. There is nothing for you to do.'), dismissAll);
+  }
+  for (const report of [...blocked, ...notices]) {
     const agent = agentById(report.agent_id);
     const card = el('div', 'card blocked');
     card.dataset.needId = report.id;
     const publicRead = report.detail?.startsWith('WebReadPublic (');
-    card.append(el('h2', null, publicRead ? `${agent?.name ?? report.agent_id} couldn’t read a public page` : `${agent?.name ?? report.agent_id} is stuck: ${report.reason.replace(/_/g, ' ')}`));
+    card.append(el('h2', null, publicRead ? `${agent?.name ?? report.agent_id} couldn’t read a public page` : `${agent?.name ?? report.agent_id} ${report.reason === 'other' ? 'hit a problem' : `is stuck: ${report.reason.replace(/_/g, ' ')}`}`));
     card.append(el('p', null, report.detail));
     if (report.ladder?.length) {
       const tried = el('ol', 'hint');
@@ -2100,7 +2161,7 @@ function renderApprovals() {
     done.onclick = () => clearItems([], [report], done);
     row.append(done);
     card.append(row);
-    box.append(card);
+    (needsPerson(report) ? box : quiet).append(card);
   }
   for (const request of state.approvals) {
     const agent = agentById(request.agent_id);
@@ -2181,6 +2242,8 @@ function renderApprovals() {
     if (!coordination) { card.append(standing); card.append(el('p', 'hint', standingRuleHelp(words.zone))); }
     box.append(card);
   }
+  // Last, below everything that does need an answer.
+  if (quiet) box.append(quiet);
 }
 
 // ------------------------------------------------------------ permissions ---
@@ -2624,6 +2687,7 @@ function renderComposer() {
       ? `Message ${target?.name ?? 'the bot'} as a teammate…`
       : `Ask ${target?.name ?? 'the bot'} to do something…`;
 
+  $('#lane-note').className = `hint${isRoom ? '' : ' advanced-only'}`;
   $('#lane-note').textContent = isRoom
     ? 'Members answer in one bounded round each time you speak (up to 3 rounds, 10 messages).'
     : peer
@@ -2880,6 +2944,20 @@ function showSettingsPage(name) {
   $('.settings-content').scrollTop = 0;
   if (name === 'plugins') renderPlugins();
   if (name === 'providers') renderProviders();
+}
+// Advanced shows what most people never need: model names, and speaking as a teammate.
+{
+  const KEY = 'better-bots-advanced';
+  const toggle = $('#advanced-toggle');
+  const apply = (on) => {
+    if (on) document.documentElement.dataset.advanced = ''; else delete document.documentElement.dataset.advanced;
+    // Never leave someone speaking as a teammate with the control for it out of sight.
+    const user = document.querySelector('input[name="mode"][value="user"]');
+    if (!on && !user.checked) { user.checked = true; renderComposer(); }
+  };
+  try { toggle.checked = localStorage.getItem(KEY) === '1'; } catch { /* storage is off: it starts simple */ }
+  apply(toggle.checked);
+  toggle.onchange = () => { apply(toggle.checked); try { localStorage.setItem(KEY, toggle.checked ? '1' : '0'); } catch { /* lasts until the page closes */ } };
 }
 for (const button of document.querySelectorAll('[data-settings-page]')) button.onclick = () => showSettingsPage(button.dataset.settingsPage);
 let settingsOpenedBefore = false;
@@ -3457,7 +3535,7 @@ if (state.agents.length) {
   const reloaded = performance.getEntriesByType('navigation')[0]?.type === 'reload';
   const wasToday = todayView.read();
   if (!reloaded || wasToday) api('GET', '/api/today').then((today) => {
-    const idle = !startPanel.isOpen && $('#jobs-panel').hidden && $('#settings-form').hidden && $('#memory-panel').hidden && !$('#input').value;
+    const idle = !startPanel.isOpen && !livePanel.isOpen && $('#jobs-panel').hidden && $('#settings-form').hidden && $('#memory-panel').hidden && !$('#input').value;
     if (idle && (reloaded || (hasToday(today) && !today.working.includes(state.selected)))) return showToday();
   }).catch(() => { /* the conversation is already there */ });
 }

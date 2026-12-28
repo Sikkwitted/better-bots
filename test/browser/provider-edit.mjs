@@ -43,6 +43,18 @@ try {
  await page.getByRole('button',{name:'Change the key for Renamed',exact:true}).click();
  assert.ok(await page.locator('#app-settings').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
  await page.screenshot({path:'/tmp/bb-provider-edit-mobile.png'});
+ // Refreshing never blanks the list while the server answers, and two at once never double it.
+ await page.setViewportSize({width:1280,height:900});await open();
+ await page.getByRole('button',{name:'Change the key for Renamed',exact:true}).waitFor();
+ const rows=page.locator('#providers > .provider'),before=await rows.count(),held=[];
+ await page.route('**/api/providers',route=>{held.push(route);});
+ for(const tab of ['plugins','providers','plugins','providers'])await page.locator(`[data-settings-page=${tab}]`).click();
+ while(held.length<2)await page.waitForTimeout(20);
+ assert.equal(await rows.count(),before,'the list stays up while it refreshes');
+ const answers=Promise.all(held.map(()=>page.waitForResponse('**/api/providers')));
+ for(const route of held)await route.continue();
+ await answers;await page.waitForTimeout(150);
+ assert.equal(await rows.count(),before,'two refreshes at once show it once');
  assert.deepEqual(errors,[]);
  console.log('PASS: edit, blank-key preservation, reload, cancel, adding a provider, mobile layout; no page errors.');
 } finally {await browser.close();await new Promise(r=>server.close(r));await host.close();}

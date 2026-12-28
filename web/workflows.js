@@ -3,7 +3,7 @@ import { CRON_PRESETS, describeCron, describeSchedule, formatWhen, routineState,
 /** Desk workflows use host-owned state; hiding never changes execution. */
 export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
   const doc = dialog.ownerDocument;
-  let desks = [], reveal = false, opener, renderVersion = 0;
+  let desks = [], reveal = false, opener, renderVersion = 0, startFor = null, pendingForm = null;
   const node = (tag, text, cls) => { const n = doc.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; };
   const status = node('p', '', 'wf-status'); status.setAttribute('role', 'status');
   const list = node('div', '', 'wf-list');
@@ -33,7 +33,7 @@ export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
     if (hint) label.append(node('span', hint, 'hint'));
     form.append(label); return input;
   };
-  function routineForm(desk, card, anchor) {
+  function routineForm(desk, card, anchor, agentId = null) {
     card.querySelector('.wf-form')?.remove();
     const form = node('form', '', 'wf-form');
     form.append(node('h4', 'New routine'));
@@ -41,6 +41,7 @@ export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
     const name = field(form, 'Name', 'input'); name.required = true; name.placeholder = 'Morning sweep';
     const agent = field(form, 'Which bot runs it', 'select');
     for (const a of getAgents().filter(a => desk.agent_ids.includes(a.id))) { const o = node('option', a.name); o.value = a.id; agent.append(o); }
+    if (agentId && desk.agent_ids.includes(agentId)) agent.value = agentId;
     const prompt = field(form, 'What should it do?', 'textarea', 'Written like a message to the bot. It gets this each time the routine runs.');
     prompt.required = true; prompt.rows = 3;
     const kind = field(form, 'How often', 'select');
@@ -77,7 +78,7 @@ export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
     update();
     const save = node('button', 'Add routine', 'primary'); save.type = 'submit';
     const actions = node('div', '', 'wf-actions'); actions.append(save, button('Cancel', () => form.remove(), { report: failure }));
-    form.append(failure, actions);
+    form.append(node('p', 'It runs on its own and uses your AI provider each time.', 'hint'), failure, actions);
     form.onsubmit = async e => {
       e.preventDefault(); save.disabled = true; failure.textContent = '';
       try {
@@ -100,7 +101,7 @@ export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
         await render();
       } catch (error) { failure.textContent = error.message; save.disabled = false; }
     };
-    card.insertBefore(form, anchor ?? null); name.focus();
+    card.insertBefore(form, anchor ?? null); name.focus(); form.scrollIntoView({ block: 'nearest' });
   }
   function routineRow(routine, desk) {
     const state = routineState(routine, desk.enabled);
@@ -160,11 +161,14 @@ export function createWorkflowPanel({ dialog, api, getAgents, onVisibility }) {
       if (!routines.length) card.append(node('p', 'No routines yet. A routine sends a bot the same instructions on a schedule.', 'hint'));
       const add = button('Add a routine', () => routineForm(desk, card, null), { cls: 'ghost', key: `${desk.name}|add` });
       card.append(add);
+      if (startFor && desk.agent_ids.includes(startFor)) { const id = startFor; startFor = null; pendingForm = () => routineForm(desk, card, null, id); }
       list.append(card);
     }
     status.textContent = `${desks.filter(d => !d.hidden).length} desk${desks.filter(d => !d.hidden).length === 1 ? '' : 's'}${reveal ? ' · hidden ones shown' : desks.some(d => d.hidden) ? ` · ${desks.filter(d => d.hidden).length} hidden` : ''}`;
     dialog.scrollTop = scroll;
+    if (pendingForm) { const show = pendingForm; pendingForm = null; show(); return; }
     if (focusKey) [...dialog.querySelectorAll('[data-key]')].find(n => n.dataset.key === focusKey)?.focus();
   }
-  return { update(data) { desks = data; }, async open(trigger) { opener = trigger; if (!dialog.open) dialog.showModal(); try { await render(); } catch (e) { status.textContent = e.message; } }, isDeskHidden: name => desks.some(d => d.name === (name || '') && d.hidden) };
+  return { update(data) { desks = data; }, /** `newRoutineFor` opens straight on that bot's new-routine form, even on a hidden desk. */
+    async open(trigger, { newRoutineFor = null } = {}) { opener = trigger; startFor = newRoutineFor; if (newRoutineFor && desks.some(d => d.hidden && d.agent_ids.includes(newRoutineFor))) { reveal = true; showHidden.textContent = 'Hide hidden'; } if (!dialog.open) dialog.showModal(); try { await render(); } catch (e) { status.textContent = e.message; } }, isDeskHidden: name => desks.some(d => d.name === (name || '') && d.hidden) };
 }

@@ -21,6 +21,9 @@ import { ModelCatalog } from './services/model-catalog.js';
 import { ProviderStore } from './services/provider-store.js';
 import { HostError } from './core/util.js';
 import { checkedHealthSnapshot, startHealthNotifier } from './core/health.js';
+import { buildLive } from './services/live-team.js';
+import { askable, askStatus, quickAsk } from './services/quick-ask.js';
+import { openWorkFile, readWork, repeatWork, workInChat } from './services/finished-work.js';
 import { buildToday } from './services/today.js';
 import { TeamPlanner } from './services/team-planner.js';
 import { startAutomationTicker } from './services/automation-ticker.js';
@@ -357,6 +360,7 @@ export function createServer({ host, live, token = null,
       const active = host.scheduler.activeRun(id);
       return { kind: 'agent',
         ...page,
+        work: workInChat(host, id),
         entries: page.entries.map(entry => entry.run_id ? {...entry, turn_id: turns.get(entry.run_id) ?? entry.run_id} : entry),
         active_run: active ? {...active, turn_id: turns.get(active.id) ?? active.id} : active };
     },
@@ -481,8 +485,15 @@ export function createServer({ host, live, token = null,
       });
       return publicFact(fact);
     },
+    // Who is at which desk, what they are doing, and what just changed hands.
+    'GET /api/live': () => buildLive(host),
+
     // What finished, what needs the person, what runs next.
     'GET /api/today': () => buildToday(host),
+
+    // One finished piece of work: the answer, its files, the check, and doing it again.
+    'GET /api/work': (_, url) => readWork(host, url.searchParams.get('run_id')),
+    'POST /api/work/repeat': (body) => repeatWork(host, body),
 
     // One sentence becomes a proposed team; nothing exists until /start.
     'GET /api/teams/models': () => (live === false ? { models: [], suggested: null } : planner.modelChoices()),
@@ -512,6 +523,14 @@ export function createServer({ host, live, token = null,
     'DELETE /api/automations': (body) => host.cancelAutomation(body.automation_id),
 
     'POST /api/attachments/images': (body) => ({ attachment: host.attachments.save(body) }),
+
+    // Answers at once; the caller asks again later how it went.
+    'GET /api/quick': (_, url) => (url.searchParams.has('run_id') ? askStatus(host, url.searchParams.get('run_id')) : { bots: askable(host) }),
+    'POST /api/quick': (body) => {
+      const asked = quickAsk(host, body);
+      void host.drain().catch((error) => host.audit.record('run.dispatch_failed', { error: error.message }));
+      return asked;
+    },
 
     'POST /api/ask': async (body) => {
       const run = host.userRequest({ agent_id: body.agent_id, text: body.text, attachments: body.attachments, authorized_recipients: body.authorized_recipients });
@@ -691,6 +710,42 @@ export function createServer({ host, live, token = null,
       if (!file.startsWith(root + path.sep) || !file.endsWith('.js') || !fs.existsSync(file)) return send(res, 404, {error:'not_found'});
       res.writeHead(200, {'Content-Type':'text/javascript', 'Cache-Control':'no-cache'});
       return pipeline(fs.createReadStream(file), res, () => {});
+    }
+
+    // A file a bot left with its finished work. The bot wrote it, so it is shown as a
+    // picture, plain text or a page that can run nothing and reach nothing.
+    if (req.method === 'GET' && url.pathname === '/api/work/file') {
+      try {
+        const run = url.searchParams.get('run_id');
+        const download = url.searchParams.get('download') === '1';
+        const attach = (name) => ({ 'Content-Disposition': `attachment; filename="${name.replace(/[^\w. -]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}` });
+        if (!url.searchParams.has('path')) {
+          const work = readWork(host, run);
+          const name = `${work.title.replace(/[^\p{L}\p{N} -]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60).trim() || 'answer'}.md`;
+          res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store', ...attach(name) });
+          return res.end(work.text);
+        }
+        const file = openWorkFile(host, run, url.searchParams.get('path'));
+        // Reads what was checked and opened, never the name again.
+        const stream = fs.createReadStream(null, { fd: file.fd, start: 0, ...(file.size ? { end: file.size - 1 } : {}) });
+        // Only these two are framed, and only by this app.
+        if (file.kind === 'pdf') { res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Content-Security-Policy', "frame-ancestors 'self'"); }
+        if (file.kind === 'page') {
+          res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+          res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'");
+        }
+        res.writeHead(200, { 'Content-Type': file.media, 'Cache-Control': 'no-store', ...(download || file.kind === 'other' ? attach(file.name) : {}) });
+        return pipeline(stream, res, () => {});
+      } catch (err) {
+        return send(res, ['file_not_found', 'run_not_found'].includes(err.code) ? 404 : 400, { error: err.code ?? 'error', message: err.message });
+      }
+    }
+
+    // A bot's desktop as it is right now, for the live team view. 204: nothing to show.
+    if (req.method === 'GET' && url.pathname === '/api/live/screen') {
+      const png = await host.computer.peek(url.searchParams.get('agent_id') ?? '');
+      res.writeHead(png ? 200 : 204, { ...(png ? { 'Content-Type': 'image/png' } : {}), 'Cache-Control': 'no-store' });
+      return res.end(png ?? undefined);
     }
 
     // Screenshots taken on the agents' monitors. Behind the same token as everything under /api.

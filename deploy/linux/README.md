@@ -45,6 +45,13 @@ its own window, already signed in: the installer saves your login link in
 `~/.config/better-bots/console-url`, readable only by you. Closing the window
 leaves the service running, so your bots keep working.
 
+**Quick ask.** Run `better-bots-open --set-shortcut` once, then press **Ctrl+Alt+B**
+anywhere: type what you want, press Enter, and get a notification when it is done.
+GNOME and Cinnamon are set up for you; on other desktops the command prints the line
+to add. In a browser, press **Ctrl+K** inside the app instead. If Better Bots runs on
+a server, the desktop box works through an SSH tunnel to it, with that tunnel's login
+link in `~/.config/better-bots/console-url`.
+
 The Node.js and npm already on your computer are not changed. Ubuntu's own Firefox
 is a snap, which the bots' desktop cannot use, so there the installer adds
 Mozilla's package repository, limited to `firefox-esr`. Your Firefox and its icon stay

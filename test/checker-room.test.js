@@ -105,3 +105,22 @@ test('a /work path names the same file as the plain one, and still cannot climb 
   const other = await use('SandboxWriteFile', { path: '/work/agents/agt_check/a.md', content: 'x', operation_id: 'op1', expected_revision: 'missing' });
   assert.equal(other.ok, false, "a full path is no way into a teammate's folder");
 });
+
+test('saving under a bare file name says where to save instead, and that path works everywhere', async () => {
+  const { host } = makeHost();
+  const seen = [];
+  host.adapter.script = (ctx) => {
+    const got = outputs(ctx);
+    if (!got) return [call('SandboxWriteFile', { path: 'prices.md', content: 'hi' })];
+    seen.push(got[0]);
+    if (seen.length === 1) return [call('SandboxWriteFile', { path: got[0].message.match(/write to "([^"]+)"/)[1], content: 'hi' })];
+    if (seen.length === 2) return [call('SandboxReadFile', { path: seen[1].path })];
+    return [say('ok')];
+  };
+  host.registry.create({ id: 'agt_a', profile: { name: 'A' } });
+  host.userRequest({ agent_id: 'agt_a', text: 'go' }); await host.drain();
+  assert.equal(seen[0].ok, false);
+  assert.match(seen[0].message, /Nothing was saved/);
+  assert.equal(seen[1].path, 'agents/agt_a/prices.md');
+  assert.equal(seen[2].content, 'hi');
+});
