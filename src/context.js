@@ -46,11 +46,14 @@ export async function buildContext({
   const entries = transcripts.all('agent', agent.id);
   const wake = payload?.kind === 'agent_wake' ? payload.messages ?? [] : [];
   const carried = carry && wake.length ? carryWork(entries, {
-    senders: wake.map((m) => m.sender_id), mayCarry: carry.mayCarry, withReasoning: carry.withReasoning,
+    senders: wake.map((m) => m.sender_id), current: new Set(wake.map((m) => m.message_id)), mayCarry: carry.mayCarry, withReasoning: carry.withReasoning,
     maxChars: carry.window * CARRY_SHARE * CHARS_PER_TOKEN, renderMail: (mail) => wakeText(mail),
   }) : null;
   // What the carried work already tells in full is not told again as chat.
-  const recent_chat = (carried ? entries.slice(0, carried.from) : entries)
+  // What the person said while that work was going on is not part of it, so it stays.
+  const told = new Set(carried?.run_ids ?? []);
+  const recent_chat = (carried ? entries.filter((e, i) => i < carried.from
+    || (i > carried.from && (e.kind === 'user_message' || (e.kind === 'agent_text' && e.run_id && !told.has(e.run_id))))) : entries)
     .filter((e) => CONVERSATIONAL.includes(e.kind))
     .slice(-transcript_tail);
 
