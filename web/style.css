@@ -1525,13 +1525,14 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 :is(.msg .body, .work-reader).md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 :root[data-theme="dark"] :is(.msg .body, .work-reader).md a { color: #b794f6; }
 :is(.msg .body, .work-reader).md code { padding: 1px 5px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--line); font-size: .9em; overflow-wrap: anywhere; }
-:is(.msg .body, .work-reader).md .md-code { position: relative; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, .28); }
+:is(.msg .body, .work-reader).md .md-code { position: relative; display: flow-root; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, .28); }
 :root[data-theme="light"] :is(.msg .body, .work-reader).md .md-code { background: rgba(255, 255, 255, .45); }
-:is(.msg .body, .work-reader).md .md-code pre { margin: 0; padding: 10px 12px; overflow-x: auto; white-space: pre; font-size: 12.5px; line-height: 1.45; }
-:is(.msg .body, .work-reader).md .md-code code { padding: 0; border: 0; background: none; font-size: inherit; overflow-wrap: normal; }
+:is(.msg .body, .work-reader).md .md-code pre { margin: 0; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
+:is(.msg .body, .work-reader).md .md-code code { padding: 0; border: 0; background: none; font-size: inherit; }
 :is(.msg .body, .work-reader).md .md-lang { position: absolute; top: 6px; left: 12px; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-faint); pointer-events: none; }
 :is(.msg .body, .work-reader).md .md-lang ~ pre { padding-top: 24px; }
-:is(.msg .body, .work-reader).md .md-copy { position: absolute; top: 4px; right: 4px; padding: 2px 8px; font-size: 11px; opacity: 0; transition: opacity .12s ease; }
+/* Floated, so the text wraps around the button instead of running under it. */
+:is(.msg .body, .work-reader).md .md-copy { float: right; margin: 4px 4px 0 8px; padding: 2px 8px; font-size: 11px; opacity: 0; transition: opacity .12s ease; }
 :is(.msg .body, .work-reader).md .md-code:hover .md-copy, :is(.msg .body, .work-reader).md .md-copy:focus-visible { opacity: 1; }
 :is(.msg .body, .work-reader).md .md-plain { white-space: pre-wrap; }
 

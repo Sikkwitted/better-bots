@@ -2098,7 +2098,7 @@ function renderApprovals() {
     if (errors.length) banner(errors.join('; '), true);
   };
   if (state.reconciliation?.length || blocked.length) {
-    const clearAll = el('button', null, 'Clear all tasks and reports');
+    const clearAll = el('button', 'ghost', 'Clear all tasks and reports');
     clearAll.onclick = () => clearItems([...(state.reconciliation ?? [])], [...blocked], clearAll);
     box.append(clearAll, el('p', 'hint', 'Clears interrupted tasks and blocker reports. History is kept; nothing is retried or approved.'));
   }
