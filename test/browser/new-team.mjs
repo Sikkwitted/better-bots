@@ -81,6 +81,17 @@ try {
   assert.equal(await page.locator('#start-panel').isVisible(), false);
   assert.equal(await page.locator('#transcript').isVisible(), true);
 
+  // Short of what was asked: the plan says so before anyone presses Start.
+  planReplies = Array(2).fill(JSON.stringify({ ...PLAN, asked_for: 10 }));
+  await page.locator('#new-team').click();
+  const long = `${'step '.repeat(600)}END`;
+  await page.locator('#start-request').fill(long);
+  assert.equal(await page.locator('#start-request').inputValue(), long, 'a pasted workflow is not cut off');
+  await page.keyboard.press('Enter');
+  await page.locator('.start-short', { hasText: 'You asked for 10 bots. This plan has 2' }).waitFor();
+  await shot(page, 'plan-short');
+  await page.locator('#agent-list button', { hasText: 'Riley' }).click();
+
   // No AI connected: free text explains what to do; a ready-made desk still works. On a phone.
   const phone = await browser.newPage({ viewport: { width: 390, height: 800 }, colorScheme: 'dark' });
   phone.on('pageerror', e => errors.push(e.message));

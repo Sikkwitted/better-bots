@@ -4,6 +4,7 @@ import { makeHost, say, call } from './helpers.js';
 import { TeamPlanner, cleanPlan, cleanSchedule } from '../src/services/team-planner.js';
 import { TEAM_TEMPLATES } from '../web/team-templates.js';
 import { createServer } from '../src/server.js';
+import { SHAPE_NAMES, STYLES, COLORS } from '../web/avatar.js';
 
 // Goal of this file: one sentence really does become a working, checked,
 // scheduled team, and nothing the model says can produce a broken or runaway one.
@@ -147,6 +148,79 @@ test('an unusable reply is corrected once, then reported in plain words', async 
   assert.equal(hopeless.adapter.calls.length, 2, 'it does not keep spending');
 });
 
+const crew = (count, asked_for) => ({ ...PLAN, asked_for, bots: Array.from({ length: count }, (_, i) => ({ name: `Bot${i + 1}`, role: `step ${i + 1}`, job: `Does step ${i + 1}.` })) });
+
+test('asking for ten bots gives ten, each with its own face', async () => {
+  const { host } = makeHost({ script: (ctx) => [say(isPlanning(ctx) ? JSON.stringify(crew(9, 10)) : 'ok')] });
+  const planner = new TeamPlanner({ host });
+  const plan = await planner.propose({ request: 'I want 10 bots, one per step', timezone: 'UTC' });
+  assert.deepEqual([plan.bots.length, plan.short], [10, false]);
+  assert.equal(new Set(plan.bots.map((b) => b.face.join())).size, 10);
+  for (const { face: [shape, style, color] } of cleanPlan(crew(12, null), context).bots)
+    assert.ok(SHAPE_NAMES.includes(shape) && STYLES.includes(style) && COLORS.includes(color), 'a face the app can draw');
+  assert.equal(planner.start({ plan_id: plan.id }).agent_ids.length, 10);
+});
+
+test('a plan with fewer bots than asked for is corrected once, then says so rather than hiding it', async () => {
+  for (const second of [crew(9, 10), crew(3, 10), null]) {
+    const replies = [JSON.stringify(crew(3, 10)), second ? JSON.stringify(second) : 'sorry, no'];
+    const { host, adapter } = makeHost({ script: () => [say(replies.shift())] });
+    const plan = await new TeamPlanner({ host }).propose({ request: '10 bots', timezone: 'UTC' });
+    assert.match(adapter.calls[1].messages[2].content, /asked for 10 bots and this makes 4/);
+    assert.equal(adapter.calls.length, 2);
+    assert.deepEqual([plan.bots.length, plan.short], second === null || second.bots.length === 3 ? [4, true] : [10, false]);
+  }
+  const { host, adapter } = makeHost({ script: () => [say(JSON.stringify(crew(12, 40)))] });
+  const most = await new TeamPlanner({ host }).propose({ request: '40 bots', timezone: 'UTC' });
+  assert.deepEqual([most.bots.length, most.short, adapter.calls.length], [13, true, 1], 'the most it can build, without a pointless retry');
+});
+
+test('a long pasted workflow is read whole, and one that is too long is refused, not cut', async () => {
+  const { host, adapter } = makeHost({ script: () => [say(JSON.stringify(PLAN))] });
+  const planner = new TeamPlanner({ host });
+  await planner.propose({ request: `${'step '.repeat(1500)}LAST STEP`, timezone: 'UTC' });
+  assert.match(adapter.calls[0].messages[0].content, /LAST STEP/);
+  await assert.rejects(planner.propose({ request: 'x'.repeat(12_001), timezone: 'UTC' }), { code: 'request_too_long' });
+});
+
+test('a ten-bot desk can pass work through every step, one after another, to a checked answer', async () => {
+  let roomId; let ids; const worked = [];
+  const { host } = makeHost({ script: (ctx) => {
+    if (isPlanning(ctx)) return [say(JSON.stringify(crew(9, 10)))];
+    const me = host.registry.get(ctx.agent_id);
+    if (me.profile.name === 'Quinn') return [say('PASS.')];
+    if (me.id !== ids[0]) { worked.push(me.profile.name); return [call('SendToAgent', { target_id: ids[0], message: `${me.profile.name} is done` })]; }
+    if (JSON.stringify(ctx.payload?.messages ?? '').includes('PASS')) return [say('Final: checked.')];
+    const next = ids[worked.length + 1];
+    return [call('SendToAgent', next === ids[9] ? { target_id: roomId, message: 'Draft' } : { target_id: next, message: 'Your step' })];
+  } });
+  const planner = new TeamPlanner({ host });
+  const team = planner.start({ plan_id: (await planner.propose({ request: '10 bots', timezone: 'UTC' })).id });
+  ids = team.agent_ids; roomId = team.room_id;
+  const brief = host.registry.get(ids[0]).profile.description;
+  for (const id of ids.slice(1, 9)) assert.ok(brief.includes(id), 'the lead knows every teammate and its job');
+  await host.drain();
+  assert.deepEqual(worked, Array.from({ length: 8 }, (_, i) => `Bot${i + 2}`));
+  assert.match(JSON.stringify(host.transcripts.all('agent', ids[0]).filter((e) => e.kind === 'agent_text').at(-1)), /Final: checked/);
+});
+
+test('two bots on a desk that bounce work forever are still stopped', async () => {
+  let ids; let sent = 0;
+  const { host } = makeHost({ script: (ctx) => {
+    if (isPlanning(ctx)) return [say(JSON.stringify(crew(9, 10)))];
+    sent++;
+    return [call('SendToAgent', { target_id: ctx.agent_id === ids[0] ? ids[1] : ids[0], message: `again ${sent}` })];
+  } });
+  const planner = new TeamPlanner({ host });
+  ids = planner.start({ plan_id: (await planner.propose({ request: '10 bots', timezone: 'UTC' })).id }).agent_ids;
+  await host.drain();
+  assert.equal(host.messages.allEnvelopes().length, 22);
+  // A bot that is not the lead, or is outside the desk, gets no extra room.
+  host.registry.create({ id: 'stranger', profile: { name: 'Stranger' } });
+  for (const [sender_id, target_id] of [[ids[1], ids[2]], ['stranger', ids[0]]])
+    assert.throws(() => host.deliverPeerMessage({ sender_id, target_id, text: 'x', chain_depth: 7 }), { code: 'chain_depth_exceeded' });
+});
+
 test('a provider failure says so instead of proposing something made up', async () => {
   const { host } = makeHost({ script: () => { throw new Error('HTTP 401 bad key'); } });
   await assert.rejects(new TeamPlanner({ host }).propose({ request: 'deals', timezone: 'UTC' }), { code: 'plan_failed', message: /401 bad key/ });
@@ -155,7 +229,7 @@ test('a provider failure says so instead of proposing something made up', async 
 test('a hostile or sloppy proposal is refused or repaired, never built as given', () => {
   const make = (patch) => cleanPlan({ ...PLAN, ...patch }, context);
   assert.throws(() => make({ bots: [] }), { code: 'plan_unreadable' });
-  assert.throws(() => make({ bots: Array(20).fill(PLAN.bots[0]) }), /at most 3/);
+  assert.throws(() => make({ bots: Array(20).fill(PLAN.bots[0]) }), /at most 12/);
   assert.throws(() => make({ bots: [{ name: 'X' }] }), /job/);
   assert.throws(() => make({ check: '' }), /check/);
   assert.throws(() => make({ routine: { cron: null } }), /instructions/);

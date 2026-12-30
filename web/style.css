@@ -1582,6 +1582,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .start-link { padding: 4px 0; background: none; border: 0; color: var(--ink-faint); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .start-link:hover { color: var(--ink); }
 .start-summary { margin: -6px 0 0; font-size: 16px; color: var(--ink-dim); }
+.start-short { margin: 0; font-size: 14px; color: var(--ink); padding-left: 10px; border-left: 3px solid var(--accent); }
 .start-team { width: 100%; margin: 0; padding: 0; list-style: none; }
 .start-team li { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
 .start-team li:last-child { border-bottom: 1px solid var(--line); }

@@ -9,22 +9,26 @@ import { parseJsonObject } from './memory-consolidation.js';
 // exists until the person presses Start. Start refers to a plan the host kept, so
 // what runs is what was shown, and pressing twice cannot build two teams.
 
-export const MAX_REQUEST_CHARS = 2_000;
-const MAX_WORKERS = 3;
+export const MAX_REQUEST_CHARS = 12_000;
+export const MAX_WORKERS = 12;
 const MAX_KEPT_PLANS = 50;
 const MIN_GAP_MS = 15 * 60_000;
 const PLAN_TIMEOUT_MS = 90_000;
 const CHECKER = { name: 'Quinn', role: 'checker' };
 const SPARE_NAMES = ['Riley', 'Sam', 'Ada', 'Theo', 'Wren', 'Milo', 'Ivy', 'Noah', 'June', 'Otis'];
-const FACES = [['round', 'headset', '#51FFCD'], ['oval', 'pencil', '#FEDE8D'], ['droplet', 'cap', '#FF8234']];
+const FACES = [
+  ['round', 'headset', '#51FFCD'], ['oval', 'pencil', '#FEDE8D'], ['droplet', 'cap', '#FF8234'], ['blob', 'plain', '#37FF5D'],
+  ['triangle', 'crown', '#F5FF32'], ['square', 'hair', '#B5B5B5'], ['round', 'monocle', '#FE3E51'], ['oval', 'cap', '#51FFCD'],
+  ['droplet', 'headset', '#FEDE8D'], ['blob', 'pencil', '#FF8234'], ['triangle', 'plain', '#E1FFF3'], ['square', 'crown', '#37FF5D'],
+];
 const CHECKER_FACE = ['square', 'glasses', '#E1FFF3'];
 
-const PLAN_SYSTEM = `You set up small teams of AI bots. The person says what they want done. Design the smallest team that does it well.
+const PLAN_SYSTEM = `You set up small teams of AI bots. The person says what they want done. If they say how many bots they want, or which ones, build exactly that. Otherwise design the smallest team that does it well.
 Bots can search and read the public web, run commands and keep files in their own sandbox, use a browser, and remember facts.
 They have no access to the person's email, accounts or private files unless the request says so.
 Reply with JSON only, no prose:
-{"desk":"2-3 word name","summary":"one sentence, what the person will get and when","bots":[{"name":"first name","role":"two or three words","job":"one or two sentences: what this bot does"}],"check":"what the checker must confirm before the person sees a result","routine":{"name":"short name","instructions":"what the first bot is told each run","cron":"five fields, or null if this is a one-off"}}
-Rules: 1 to ${MAX_WORKERS} bots, and prefer 1. The first bot runs the work and reports to the person. Do not list a checker; one is always added. cron is in the person's own time zone; "each morning" is "0 8 * * *". Use null unless the person asked for something repeated or ongoing.`;
+{"asked_for":"how many bots the person asked for, as a number, or null if they did not say","desk":"2-3 word name","summary":"one sentence, what the person will get and when","bots":[{"name":"first name","role":"two or three words","job":"one or two sentences: what this bot does"}],"check":"what the checker must confirm before the person sees a result","routine":{"name":"short name","instructions":"what the first bot is told each run","cron":"five fields, or null if this is a one-off"}}
+Rules: list 1 to ${MAX_WORKERS} bots. When the person names no number and no roles, prefer 1. Never merge or drop bots they asked for. The first bot runs the work, hands steps to the others and reports to the person. Do not list a checker; one is always added and counts towards the number they asked for, so for 10 bots list 9, unless they named every bot themselves: then list all of those except their checker. cron is in the person's own time zone; "each morning" is "0 8 * * *". Use null unless the person asked for something repeated or ongoing.`;
 
 const squash = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 const bad = (message) => new HostError('plan_unreadable', message);
@@ -55,6 +59,7 @@ export function cleanPlan(raw, { timezone, now, takenNames = [], takenDesks = []
   const rows = Array.isArray(raw.bots) ? raw.bots : [];
   if (!rows.length) throw bad('"bots" must list at least one bot');
   if (rows.length > MAX_WORKERS) throw bad(`"bots" may list at most ${MAX_WORKERS} bots`);
+  const asked = Number.isSafeInteger(Number(raw.asked_for)) && Number(raw.asked_for) > 0 ? Number(raw.asked_for) : null;
   const instructions = squash(raw.routine?.instructions, 2_000);
   if (!instructions) throw bad('"routine.instructions" is missing');
   // Models answer this as an order ("Confirm that…") or as a fact; the sentences around it need a fact.
@@ -82,21 +87,26 @@ export function cleanPlan(raw, { timezone, now, takenNames = [], takenDesks = []
   const desks = new Set([...takenDesks.map((d) => d.toLowerCase()), 'general', '']);
   let desk = base;
   for (let i = 2; desks.has(desk.toLowerCase()); i++) desk = `${base} ${i}`;
+  const total = workers.length + 1;
   return {
+    asked_for: asked, short: asked !== null && total < asked,
     desk, summary: squash(raw.summary, 240), check, timezone, bots: [...workers, checker],
     routine: { name: squash(raw.routine?.name, 60) || desk, instructions, cron: cleanSchedule(raw.routine?.cron, timezone, now) },
   };
 }
 
-const workerPrompt = (bot, plan, { first, checker, roomId }) => [
+const workerPrompt = (bot, plan, { first, checker, roomId, mates }) => [
   `You are ${bot.name}, ${bot.role} on the ${plan.desk} desk. ${bot.job}`,
   'Use your tools rather than describing them. Never claim something you did not see. If a source or tool fails, say which one and what you did instead.',
   'Do enough to answer well, then stop. A few good sources beat dozens, and every step costs the person money. Note in your answer what you did not cover.',
+  first && mates.length
+    ? `Your team, in order:\n${mates.map((m) => `- ${m.name} (${m.id}), ${m.role}: ${m.job}`).join('\n')}\nGive each step to the bot whose job it is with SendToAgent, with everything it needs; do not do their jobs yourself. Steps that do not depend on each other go out together. Answers arrive on a later turn, so end your turn after sending. Skip a bot only when this request has nothing for it, and say so.`
+    : null,
   first
     ? `You run this desk's work and report to the person. Before you report, have it checked: send your finished draft, with its links or file names, to the checker room (target_id ${roomId}). ${checker.name} answers on a later turn, so end your turn after sending. If the verdict is PASS, give the person the final result. If it is SENT BACK, fix what was named and send it once more. After a second SENT BACK, report anyway and say plainly what was not confirmed.`
     : `Help when a teammate on this desk asks, and reply to the bot that asked.`,
   'Write short, plain answers: the result first, then the evidence.',
-].join('\n\n');
+].filter(Boolean).join('\n\n');
 
 const checkerPrompt = (bot, plan) => [
   `You are ${bot.name}, the checker on the ${plan.desk} desk. Nothing reaches the person until you have looked at it.`,
@@ -146,6 +156,7 @@ export class TeamPlanner {
     const { model, model_provider: provider } = chosen;
     const messages = [{ role: 'user', content: `What I want done: ${request}\n\nMy time zone: ${timezone}` }];
     let problem;
+    let spare = null;
     // One correction: models that wrap or trim the JSON almost always fix it when told.
     for (let attempt = 0; attempt < 2; attempt++) {
       let text = '';
@@ -159,12 +170,19 @@ export class TeamPlanner {
         throw new HostError('plan_failed', signal.aborted ? 'The AI took too long to answer. Try again.' : `The AI could not be reached: ${error.message}`);
       }
       if (signal.aborted) throw new HostError('plan_failed', 'The AI took too long to answer. Try again.');
-      try { return cleanPlan(parseJsonObject(text), this.#context(timezone)); } catch (error) {
+      try {
+        const plan = cleanPlan(parseJsonObject(text), this.#context(timezone));
+        // Fewer bots than asked for gets one correction; after that the plan says so itself.
+        if (!plan.short || attempt > 0 || plan.bots.length > MAX_WORKERS) return plan;
+        spare = plan;
+        throw bad(`the person asked for ${plan.asked_for} bots and this makes ${plan.bots.length} with the checker; list ${Math.min(plan.asked_for - 1, MAX_WORKERS)}`);
+      } catch (error) {
         if (!(error instanceof HostError)) throw error;
         problem = error;
         messages.push({ role: 'assistant', content: text || '(empty)' }, { role: 'user', content: `That could not be used: ${error.message}. Reply again with only the corrected JSON.` });
       }
     }
+    if (spare) return spare;
     this.host.audit.record('team.plan_failed', { error: problem.message });
     throw new HostError('plan_unreadable', 'The AI did not come back with a usable team. Try saying it another way, or pick a ready-made desk.');
   }
@@ -215,7 +233,7 @@ export class TeamPlanner {
       const check = create(checker);
       made.room = host.createRoom({ member_ids: [check.id], purpose: `${plan.desk} check`, memory: 'room', wake_for: [team[0].agent.id], tools: ROOM_TOOLS }).id;
       host.registry.updateProfile(check.id, { description: checkerPrompt(checker, plan) });
-      team.forEach(({ bot, agent }, i) => host.registry.updateProfile(agent.id, { description: workerPrompt(bot, plan, { first: i === 0, checker, roomId: made.room }) }));
+      team.forEach(({ bot, agent }, i) => host.registry.updateProfile(agent.id, { description: workerPrompt(bot, plan, { first: i === 0, checker, roomId: made.room, mates: i === 0 ? team.slice(1).map((t) => ({ ...t.bot, id: t.agent.id })) : [] }) }));
       host.updateDesk({ name: plan.desk, goal: entry.plan.request.slice(0, 4000) });
       const lead = team[0].agent.id;
       if (plan.routine.cron) {

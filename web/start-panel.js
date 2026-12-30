@@ -28,7 +28,7 @@ export function createStartPanel({ panel, api, face, onVisibility, onStarted, on
   function renderAsk(error = null) {
     const title = node('h1', null, template ? template.ask : 'What do you want done?'); title.id = 'start-title';
     const form = node('form', 'start-form');
-    const input = node('textarea'); input.id = 'start-request'; input.rows = 2; input.maxLength = 2000; input.required = true;
+    const input = node('textarea'); input.id = 'start-request'; input.rows = 2; input.required = true;
     input.setAttribute('aria-labelledby', 'start-title');
     input.placeholder = template ? template.example : 'Watch for used 3080 deals and tell me each morning';
     input.value = draft;
@@ -89,6 +89,7 @@ export function createStartPanel({ panel, api, face, onVisibility, onStarted, on
       row.append(face({ name: bot.name, shape: avatar_shape, style: avatar_style, color: avatar_color }, 44), words);
       team.append(row);
     }
+    const short = plan.short ? node('p', 'start-short', `You asked for ${plan.asked_for} bots. This plan has ${plan.bots.length}, counting the checker.`) : null;
     const when = node('label', 'start-when'); when.append(node('span', null, 'Runs now, then'));
     const schedule = node('select');
     const options = [{ value: '', label: 'never again (just once)' }, ...CRON_PRESETS.filter((p) => p.value !== 'custom')];
@@ -113,7 +114,7 @@ export function createStartPanel({ panel, api, face, onVisibility, onStarted, on
     const back = button('ghost', 'Change it', () => renderAsk());
     const actions = node('div', 'start-actions'); actions.append(start, back);
     const body = node('div', 'start-body start-plan');
-    body.append(title, node('p', 'start-summary', plan.summary), team, when, failure, actions);
+    body.append(title, node('p', 'start-summary', plan.summary), ...(short ? [short] : []), team, when, failure, actions);
     panel.replaceChildren(body);
     title.focus();
   }
