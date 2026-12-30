@@ -50,6 +50,8 @@ function describeRequestError(provider, model, status, detail) {
   return new Error(`openrouter${modelLabel} returned ${status}: ${reason}`);
 }
 
+const DEFAULT_MAX_TOKENS = 8192;
+
 export class OpenAICompatAdapter extends ModelAdapter {
   constructor({
     provider = 'local',
@@ -59,7 +61,7 @@ export class OpenAICompatAdapter extends ModelAdapter {
     // still resolve through PROVIDERS so one adapter serves them all.
     base_url = null,
     key_env = null,
-    max_tokens = 8192,
+    max_tokens = null,
     timeout_ms = 600_000,
     fetchImpl = null,
   } = {}) {
@@ -67,7 +69,8 @@ export class OpenAICompatAdapter extends ModelAdapter {
     this.apiKey = apiKey;
     this.base_url = base_url;
     this.key_env = key_env;
-    this.max_tokens = max_tokens;
+    this.max_tokens = max_tokens ?? DEFAULT_MAX_TOKENS;
+    this.max_tokens_chosen = max_tokens != null;
     this.timeout_ms = timeout_ms;
     this.fetchImpl = fetchImpl ?? globalThis.fetch;
     this.controller = null;
@@ -116,9 +119,12 @@ export class OpenAICompatAdapter extends ModelAdapter {
       const body = {
         model,
         // OpenAI's newer models reject max_tokens; compatible gateways still expect it.
-        ...(provider === 'openai' ? { max_completion_tokens: this.max_tokens } : { max_tokens: this.max_tokens }),
+        ...(provider === 'openai' ? { max_completion_tokens: this.max_tokens }
+          // DeepSeek counts its thinking against this cap and defaults to far more room.
+          : provider === 'deepseek' && !this.max_tokens_chosen ? {} : { max_tokens: this.max_tokens }),
+        ...(provider === 'deepseek' && settings.reasoning_effort ? { reasoning_effort: settings.reasoning_effort } : {}),
         stream: true,
-        messages: toOpenAIMessages(messages, settings.system),
+        messages: toOpenAIMessages(messages, settings.system, { reasoning: returnsReasoning(provider) }),
         ...(tools?.length ? { tools: toOpenAITools(tools) } : {}),
         ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
       };
@@ -162,6 +168,7 @@ export class OpenAICompatAdapter extends ModelAdapter {
     // emitted once at the end rather than per token — otherwise a single reply
     // would land in the transcript as hundreds of fragments.
     let text = '';
+    let reasoning = '';
     const calls = new Map();
     let stopReason = 'end_turn';
     let usage = null;
@@ -189,7 +196,7 @@ export class OpenAICompatAdapter extends ModelAdapter {
         if (delta.content) text += delta.content;
         // DeepSeek, OpenRouter, and local runtimes stream reasoning under one of these.
         const thought = delta.reasoning_content ?? delta.reasoning ?? null;
-        if (thought) yield { type: 'thinking', text: String(thought) };
+        if (thought) { reasoning += String(thought); yield { type: 'thinking', text: String(thought) }; }
 
         for (const call of delta.tool_calls ?? []) {
           // Some gateways omit `index`; key by id, else continue the latest call.
@@ -261,6 +268,7 @@ export class OpenAICompatAdapter extends ModelAdapter {
     }
     this.noteUsage(record);
 
+    if (reasoning && returnsReasoning(provider)) yield { type: 'reasoning_carry', text: reasoning };
     if (text) yield { type: 'text', text };
     for (const slot of calls.values()) {
       yield { type: 'tool_call', id: slot.id, name: slot.name, input: safeParse(slot.args) };
@@ -296,8 +304,14 @@ export async function* readSSE(body) {
   if (rest.startsWith('data:')) yield rest.slice(5).trim();
 }
 
+/**
+ * DeepSeek's thinking mode requires its own reasoning back on every later request that
+ * offers tools (api-docs.deepseek.com/guides/thinking_mode). Others ignore or reject it.
+ */
+export const returnsReasoning = (provider) => provider === 'deepseek';
+
 /** Neutral messages -> OpenAI chat messages. The system prompt leads. */
-export function toOpenAIMessages(messages, system) {
+export function toOpenAIMessages(messages, system, { reasoning = false } = {}) {
   const out = system ? [{ role: 'system', content: system }] : [];
   for (const message of messages) {
     if (message.role === 'tool_results') {
@@ -314,6 +328,7 @@ export function toOpenAIMessages(messages, system) {
       out.push({
         role: 'assistant',
         content: message.content ?? '',
+        ...(reasoning && message.reasoning ? { reasoning_content: message.reasoning } : {}),
         tool_calls: message.tool_calls.map((call) => ({
           id: call.id,
           type: 'function',
@@ -330,7 +345,7 @@ export function toOpenAIMessages(messages, system) {
       out.push({ role: 'user', content });
       continue;
     }
-    out.push({ role: message.role, content: message.content });
+    out.push({ role: message.role, content: message.content, ...(reasoning && message.reasoning ? { reasoning_content: message.reasoning } : {}) });
   }
   return out;
 }

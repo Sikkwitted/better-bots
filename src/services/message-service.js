@@ -11,6 +11,7 @@ import { newId, clampText, HostError } from '../core/util.js';
 export const MAX_TEXT_CHARS = 8000;
 export const MAX_ATTACHMENTS = 4;
 export const MAX_CHAIN_DEPTH = 6;
+export const MAX_DESK_CHAIN_DEPTH = 28; // a 13-bot desk, the largest New team builds
 export const PRIORITY_REASONS = ['stop', 'supersede', 'safety', 'time_critical'];
 export const PRIORITY_RATE_LIMIT = { max: 3, window_ms: 60_000 };
 
@@ -37,6 +38,21 @@ export class MessageService {
 
   #isRoom(targetId) {
     return Boolean(this.rooms?.has?.(targetId));
+  }
+
+  /**
+   * How long one chain of handoffs may run before it counts as a loop. A desk's lead
+   * passing steps around its own desk needs one trip out and back per teammate, plus
+   * two rounds with the checker; everyone else keeps the short limit.
+   */
+  #depthLimit(senderId, targetId) {
+    const profiles = [senderId, targetId].map((id) => (this.#isRoom(id) ? null : this.registry.get(id).profile));
+    const lead = profiles.find((p) => p?.lead && p.desk);
+    if (!lead) return MAX_CHAIN_DEPTH;
+    const desk = this.registry.list().filter((a) => a.profile.desk === lead.desk);
+    const onDesk = (id) => (this.#isRoom(id) ? this.rooms.get(id).member_ids : [id]).every((m) => desk.some((a) => a.id === m));
+    if (!onDesk(senderId) || !onDesk(targetId)) return MAX_CHAIN_DEPTH;
+    return Math.min(MAX_DESK_CHAIN_DEPTH, Math.max(MAX_CHAIN_DEPTH, 2 * desk.length + 2));
   }
 
   /**
@@ -78,9 +94,10 @@ export class MessageService {
       this.audit.record('message.ack_loop_blocked', { sender_id, target_id });
       throw new HostError('ack_loop_blocked', 'bare acknowledgement messages are not delivered');
     }
-    if (chain_depth > MAX_CHAIN_DEPTH) {
+    const depthLimit = chain_depth > MAX_CHAIN_DEPTH ? this.#depthLimit(sender_id, target_id) : MAX_CHAIN_DEPTH;
+    if (chain_depth > depthLimit) {
       this.audit.record('message.chain_depth_exceeded', { sender_id, target_id, chain_depth });
-      throw new HostError('chain_depth_exceeded', `peer chain exceeded depth ${MAX_CHAIN_DEPTH}`);
+      throw new HostError('chain_depth_exceeded', `peer chain exceeded depth ${depthLimit}`);
     }
 
     // Bounded message size. The host resolves image IDs before delivery.

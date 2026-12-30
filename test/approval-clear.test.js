@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { needsPerson } from '../web/attention-alerts.js';
 const source = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const start = source.indexOf('let approvalsSnapshot =');
 const end = source.indexOf('\nfunction ', source.indexOf('function renderApprovals()') + 1);
@@ -9,10 +10,10 @@ function fixture(state, fail = '') {
   const elements = [], calls = [], errors = [];
   let refreshed = 0;
   const el = (tag, cls, text) => {
-    const node = { tag, text, append() {}, replaceChildren() {}, addEventListener() {} };
+    const node = { tag, text, dataset: {}, append() {}, replaceChildren() {}, addEventListener() {} };
     elements.push(node); return node;
   };
-  const context = vm.createContext({ state: { approvals: [], ...state }, el, $: () => el('div'), agentById: () => null,
+  const context = vm.createContext({ state: { approvals: [], ...state }, needsPerson, el, $: () => el('div'), agentById: () => null,
     crypto: { randomUUID: () => 'test-decision' },
     api: async (...args) => { calls.push(args); if (args[2].report_id === fail) throw Error('test failure'); },
     refresh: async () => { refreshed++; }, banner: message => errors.push(message),
@@ -30,6 +31,7 @@ test('bulk clear remains for blocker-only cards and clears all reports despite o
 });
 test('mixed clear abandons interrupted work and resolves reports without approving actions', async () => {
   const f = fixture({ reconciliation: [{ kind: 'memory', id: 'memory1', revision: 'rev', record: {} }], blocked: [{ id: 'report', reason: 'other' }] });
+  assert.deepEqual(f.elements.map(e => e.dataset.needId).filter(Boolean), ['memory1', 'report'], 'each card can be found by what it is about');
   await f.elements.find(e => e.text === 'Clear all tasks and reports').onclick();
   assert.equal(f.calls[0][1], '/api/reconciliation'); assert.equal(f.calls[0][2].outcome, 'abandoned');
   assert.equal(f.calls[1][1], '/api/blocked/resolve'); assert.equal(f.calls.length, 2);

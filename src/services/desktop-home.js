@@ -6,6 +6,9 @@ export function prepareDesktopHome(home, browser) {
   const desktop=path.join(home,'Desktop');
   const config=path.join(home,'.config','pcmanfm','better-bots');
   fs.mkdirSync(desktop,{recursive:true});fs.mkdirSync(config,{recursive:true});
+  // TMPDIR points here. GTK's image loader needs it to exist: without it no icon loads
+  // and the file manager aborts, taking the whole desktop with it.
+  fs.mkdirSync(path.join(home,'.tmp'),{recursive:true,mode:0o700});
   const fileManagerConfig=path.join(home,'.config','libfm');
   fs.mkdirSync(fileManagerConfig,{recursive:true});
   // This is an app desktop: executable launchers should open their application.

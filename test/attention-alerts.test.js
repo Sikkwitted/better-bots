@@ -44,3 +44,15 @@ test('a new approval card or stuck card is announced once, with what it is about
   assert.deepEqual(attentionChanges(after, after), []);
   assert.equal(after.attention, 2, 'the Dock badge counts what is waiting, not resolved history');
 });
+
+test('a site refusing a bot never interrupts the person; a sign-in, or a bot asking for help, does', () => {
+  const report = (id, reason, automatic) => ({ id, agent_id: 'agt_1', reason, automatic, detail: id });
+  const agents = [{ id: 'agt_1', name: 'Ada' }];
+  const before = attentionSnapshot({ agents });
+  const refused = attentionSnapshot({ agents, blocked: [report('ebay', 'other', true), report('reddit', 'rate_limited', true)] });
+  assert.equal(refused.attention, 0);
+  assert.deepEqual(attentionChanges(before, refused), []);
+  const real = attentionSnapshot({ agents, blocked: [report('shop', 'login', true), report('asks', 'other', false)] });
+  assert.equal(real.attention, 2);
+  assert.deepEqual(attentionChanges(before, real).map((c) => c.key), ['blocked:shop', 'blocked:asks']);
+});

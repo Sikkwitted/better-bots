@@ -61,7 +61,7 @@ export function buildAdapter({ offlineMessage, catalog = null, dir = process.env
           provider,
           base_url: spec.base_url,
           key_env: spec.key_env,
-          max_tokens: shared.max_tokens,
+          max_tokens: process.env.BETTER_BOTS_MAX_TOKENS ? shared.max_tokens : null,
           // A local model on consumer hardware is slower than a hosted one and
           // must not be cut off mid-answer by a timeout meant for the network.
           timeout_ms: provider === 'local'

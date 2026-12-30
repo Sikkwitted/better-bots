@@ -107,9 +107,9 @@ test('binding repair does not replay an already completed discussion', async () 
 
 test('peer room mail waits for an existing discussion instead of interrupting it', async () => {
   const gate = makeGate();
-  const seen = [];
+  const seen = [], answered = [];
   const { host, room, send } = setup(ctx => (async function* () {
-    seen.push(ctx.payload.request);
+    if (ctx.payload.kind === 'room_turn') seen.push(ctx.payload.request); else answered.push(...ctx.payload.messages.map(m => m.sender_id));
     if (ctx.payload.request === 'Current discussion') await gate.promise;
     yield say('(pass)');
   })());
@@ -120,6 +120,7 @@ test('peer room mail waits for an existing discussion instead of interrupting it
   assert.deepEqual(seen, ['Current discussion']);
   gate.release(); await current; await drained;
   assert.deepEqual(seen, ['Current discussion', 'Next discussion']);
+  assert.deepEqual(answered, [room.id], 'the bot that posted gets its answer in the same drain');
 });
 
 test('cancelled peer room mail never starts a discussion', async () => {

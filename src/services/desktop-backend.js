@@ -285,6 +285,18 @@ export class XvfbDesktop {
     return path.basename(file);
   }
 
+  canPeek(index) { return this.monitors.get(index)?.ready === true; }
+
+  /** The screen as it is now, straight to memory. Never starts a monitor. */
+  async peek(index) {
+    if (!this.canPeek(index)) return null;
+    const file = path.join(this.shots, `.peek-${index}-${crypto.randomUUID()}.png`);
+    try {
+      await this.execFile('scrot', ['--overwrite', file], { env: this.#env(index), timeout: 5_000 });
+      return fs.readFileSync(file);
+    } finally { fs.rmSync(file, { force: true }); }
+  }
+
   /** Drives one monitor; every action ends with a screenshot so the record shows what happened. */
   async perform(index, action, detail = {}, { signal } = {}) {
     signal?.throwIfAborted();

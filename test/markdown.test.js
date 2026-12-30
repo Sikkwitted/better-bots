@@ -81,3 +81,10 @@ test('very long replies fall back to plain text', () => {
   assert.equal(fragment.children.length, 1);
   assert.equal(fragment.children[0].className, 'md-plain');
 });
+
+test('a table becomes rows and cells; a stray bar or a lone dash line does not', () => {
+  const [before, table, after] = parseBlocks('Prices\n| Card | Price |\n|---|:--:|\n| **3080** | $370 |\n| a \\| b |\n\nDone');
+  assert.deepEqual([before.type, after.type], ['para', 'para']);
+  assert.deepEqual(table, { type: 'table', head: ['Card', 'Price'], rows: [['**3080**', '$370'], ['a | b', '']] });
+  for (const plain of ['this | that\nand more', 'a | b\n---', 'a | b\n|---|']) assert.equal(parseBlocks(plain).some((b) => b.type === 'table'), false, plain);
+});

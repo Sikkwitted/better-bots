@@ -43,7 +43,15 @@ administrator access, and installs the app, its own copy of Node.js, and the age
 desktop tools from your distribution. It adds **Better Bots** to the application menu. The app opens in
 its own window, already signed in: the installer saves your login link in
 `~/.config/better-bots/console-url`, readable only by you. Closing the window
-leaves the service running, so your bots keep working.
+leaves the service running, so your bots keep working. Opening the app starts the
+service if it was stopped.
+
+**Quick ask.** Run `better-bots-open --set-shortcut` once, then press **Ctrl+Alt+B**
+anywhere: type what you want, press Enter, and get a notification when it is done.
+GNOME and Cinnamon are set up for you; on other desktops the command prints the line
+to add. In a browser, press **Ctrl+K** inside the app instead. If Better Bots runs on
+a server, the desktop box works through an SSH tunnel to it, with that tunnel's login
+link in `~/.config/better-bots/console-url`.
 
 The Node.js and npm already on your computer are not changed. Ubuntu's own Firefox
 is a snap, which the bots' desktop cannot use, so there the installer adds
@@ -83,14 +91,24 @@ files. The installer runs no paid inference.
 
 The console and memory API listen only on this computer.
 
-## Existing installations
+## Updating
 
-This installer is for a new installation. It refuses existing Better Bots paths,
-service accounts or services, and does not erase or migrate them. An install that
-fails before Better Bots first starts removes its own files, so you can run it
-again. After that point, or with Hindsight, it keeps them: inspect the failure
-before trying again. It does not change your browser policies or disable AppArmor
-globally.
+Run the newer installer on the same computer. It finds the app and updates it: your
+bots, chats, memory, files, settings and keys stay. The new version is prepared while
+the old one runs. Then Better Bots stops for a moment, backs up to
+`/var/backups/better-bots`, and starts the new version. If that does not start, the
+previous version is put back. The version it replaced stays in
+`/opt/better-bots-previous` until the next update. Close the app window and open it
+again afterwards.
+
+A server set up with `deploy/bootstrap.sh` is updated with its own command; see
+[docs/operations.md](../../docs/operations.md). Anything else found at the
+app's paths is left alone and the installer stops.
+
+A new install that fails before Better Bots first starts removes its own files, so you
+can run it again. After that point, or with Hindsight, it keeps them: inspect the
+failure before trying again. The installer does not change your browser policies or
+disable AppArmor globally.
 
 ## After installing
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeHost, say } from './helpers.js';
+import { makeHost, say, call } from './helpers.js';
 
 // A desk's orchestrator hands work to a verifier sitting alone in a room. These
 // tests pin both halves of that loop: the verdict comes back to the bot that
@@ -99,4 +99,20 @@ test('members-only rooms still save the outcome to each member, so the room-only
   await host.memory.flush();
   const hits = await host.memory.search({ agent_id: 'verifier', scope: 'agent', owner_id: 'verifier', query: 'total sources' });
   assert.equal(hits.length, 1, "the verifier's desk self recalls a members-only meeting");
+});
+
+test("one drain carries a room's answer back to a bot that asked in the middle of its own turn", async () => {
+  const woken = [];
+  const { host } = makeHost({ script: (ctx) => {
+    if (ctx.payload?.kind === 'agent_wake') { woken.push(...ctx.payload.messages); return [say('Noted.')]; }
+    if (ctx.agent_id === 'verifier') return [say(VERDICT)];
+    return [call('SendToAgent', { target_id: 'room_check', message: 'Check this.' })];
+  } });
+  host.registry.create({ id: 'tor', profile: { name: 'Tor' } });
+  host.registry.create({ id: 'verifier', profile: { name: 'Vera' } });
+  host.rooms.create({ id: 'room_check', member_ids: ['verifier'], purpose: 'Check', memory: 'room', wake_for: ['tor'] });
+  host.userRequest({ agent_id: 'tor', text: 'Do the work.' });
+  await host.drain();
+  assert.equal(woken.length, 1, 'the answer must not wait for unrelated work to wake the host');
+  assert.match(woken[0].text, /FAIL: the total/);
 });
