@@ -50,6 +50,55 @@ test('sent back twice over, the bot still has every step of the job, in order, e
   }
 });
 
+// Found live: a lead asked Exit and Reconcile at once, heard from Exit, then on hearing
+// from Reconcile said it was still waiting for Exit, and the desk stopped there.
+function fanOut({ speak = false } = {}) {
+  const { host } = makeHost();
+  const lead = [];
+  host.adapter.script = (ctx) => {
+    if (ctx.agent_id !== 'lead') return ctx.messages.at(-1).role === 'tool_results' ? [say('Done.')] : [call('SendToAgent', { target_id: 'lead', message: `ANSWER-FROM-${ctx.agent_id}` })];
+    if (ctx.messages.at(-1).role === 'tool_results') return [say('Sent.')];
+    lead.push(ctx);
+    if (ctx.payload.kind === 'user_request') return ctx.payload.text === 'run the desk' ? [call('SendToAgent', { target_id: 'monitor', message: 'go' })] : [say('Noted.')];
+    if (ctx.payload.messages.some((m) => m.sender_id === 'monitor')) return ['exit', 'reconcile', 'audit'].map((target_id) => call('SendToAgent', { target_id, message: 'go' }));
+    if (speak && ctx.payload.messages.some((m) => m.sender_id === 'exit')) host.userRequest({ agent_id: 'lead', text: 'ALSO-MENTION-TESLA' });
+    return [say('Noted, waiting for the rest.')];
+  };
+  for (const id of ['lead', 'monitor', 'exit', 'reconcile', 'audit']) host.registry.create({ id, profile: { name: id } });
+  return { host, lead };
+}
+
+test('a lead that asked several bots at once remembers every answer when the last one arrives', async () => {
+  const { host, lead } = fanOut();
+  host.userRequest({ agent_id: 'lead', text: 'run the desk' }); await host.drain();
+  const last = lead.at(-1);
+  for (const id of ['monitor', 'exit', 'reconcile', 'audit']) assert.equal(wire(last).split(`ANSWER-FROM-${id}`).length - 1, 1, `${id} answered, and is told once`);
+  assert.equal(wire(last).split('run the desk').length - 1, 1);
+  for (const [i, m] of last.messages.entries()) if (m.tool_calls) assert.deepEqual(last.messages[i + 1].results.map((r) => r.call_id), m.tool_calls.map((c) => c.id));
+});
+
+test('what the person says in the middle of a job is not lost when the next answer arrives', async () => {
+  const { host, lead } = fanOut({ speak: true });
+  host.userRequest({ agent_id: 'lead', text: 'run the desk' }); await host.drain();
+  assert.equal(lead.at(-1).payload.kind, 'agent_wake', 'an answer arrived after the person spoke');
+  assert.match(wire(lead.at(-1)), /ALSO-MENTION-TESLA/);
+});
+
+test('a lead at the end of a long line of handoffs still has the request it started from', async () => {
+  const { host } = makeHost(); const ids = Array.from({ length: 9 }, (_, i) => `step${i + 1}`); const lead = [];
+  host.adapter.script = (ctx) => {
+    if (ctx.agent_id !== 'lead') return ctx.messages.at(-1).role === 'tool_results' ? [say('Done.')] : [call('SendToAgent', { target_id: 'lead', message: `DONE-${ctx.agent_id}` })];
+    if (ctx.messages.at(-1).role === 'tool_results') return [say('Sent.')];
+    lead.push(ctx);
+    return lead.length <= ids.length ? [call('SendToAgent', { target_id: ids[lead.length - 1], message: 'go' })] : [say('All in.')];
+  };
+  host.registry.create({ id: 'lead', profile: { name: 'Lead', desk: 'H1', lead: true } });
+  for (const id of ids) host.registry.create({ id, profile: { name: id, desk: 'H1' } });
+  host.userRequest({ agent_id: 'lead', text: 'THE-ORIGINAL-RULES' }); await host.drain();
+  assert.equal(lead.length, 10);
+  for (const text of ['THE-ORIGINAL-RULES', ...ids.map((id) => `DONE-${id}`)]) assert.ok(wire(lead.at(-1)).includes(text), text);
+});
+
 test('the checker still starts fresh: it sees the draft, never the work behind it', async () => {
   const { host, seen } = desk();
   host.userRequest({ agent_id: 'agt_work', text: 'find deals' }); await host.drain();
@@ -80,7 +129,11 @@ test('work the person stopped is not brought back', async () => {
 test('it survives a restart: the same job is rebuilt from disk', async () => {
   const { host, dir, clock } = desk(['PASS']);
   host.userRequest({ agent_id: 'agt_work', text: 'find deals' }); await host.drain();
-  const read = (h) => carriedRuns(h.transcripts.all('agent', 'agt_work'), { senders: ['room_c'] }).map((r) => r.id);
+  const read = (h) => {
+    const entries = h.transcripts.all('agent', 'agt_work');
+    const current = new Set([entries.findLast((e) => e.kind === 'peer_message_in').message_id]); // the PASS that woke it
+    return carriedRuns(entries, { senders: ['room_c'], current }).map((r) => r.id);
+  };
   assert.deepEqual(read(reopenHost({ dir, clock }).host), read(host));
   assert.equal(read(host).length, 1);
 });

@@ -3,7 +3,7 @@
 // every page and file it read, and does the work again. The transcript already keeps
 // each call and result; this puts the job's own steps back in front of the model.
 
-const MAX_RUNS = 6;
+const MAX_RUNS = 30; // a full desk passing work one bot at a time; the size limit below still applies
 const CLIPPED_RESULT_CHARS = 700;
 const MISSING = { ok: false, error: 'not_recorded', message: 'This result was not recorded.' };
 
@@ -13,8 +13,12 @@ const isStep = (e) => ['reasoning', 'agent_text', 'tool_call', 'tool_result'].in
  * The runs this wake continues, oldest first: the latest run that sent something to
  * whoever is answering, then whatever that run was itself continuing. `mayCarry`
  * refuses a run the person cancelled and mail that was withdrawn.
+ *
+ * A lead often asks several bots at once, and each answer wakes it separately. Those
+ * other answers belong to the same job, so they come along too: without them it
+ * waits for a bot that has already replied. `current` is the mail waking it now.
  */
-export function carriedRuns(entries, { senders, before = entries.length, mayCarry = () => true }) {
+export function carriedRuns(entries, { senders, before = entries.length, mayCarry = () => true, current = new Set() }) {
   const runs = [];
   let wanted = new Set(senders);
   let end = before;
@@ -35,7 +39,20 @@ export function carriedRuns(entries, { senders, before = entries.length, mayCarr
     wanted = new Set(mail.map((m) => m.sender_id));
     end = start;
   }
-  return runs;
+  if (!runs.length) return runs;
+  const known = new Set(runs.map((r) => r.id));
+  const refused = new Set();
+  const asked = new Set();
+  for (let i = runs[0].start; i < before; i++) {
+    const e = entries[i];
+    if (e.kind === 'tool_call' && e.name === 'SendToAgent' && known.has(e.run_id)) asked.add(e.input?.target_id);
+    if (e.kind !== 'peer_message_in' || !e.run_id || known.has(e.run_id) || refused.has(e.run_id) || current.has(e.message_id) || !asked.has(e.sender_id)) continue;
+    const mail = entries.filter((m) => m.kind === 'peer_message_in' && m.run_id === e.run_id);
+    if (!mayCarry(e.run_id, mail)) { refused.add(e.run_id); continue; }
+    known.add(e.run_id);
+    runs.push({ id: e.run_id, start: entries.findIndex((m) => m.run_id === e.run_id), mail, ask: null });
+  }
+  return runs.sort((a, b) => a.start - b.start).slice(-MAX_RUNS);
 }
 
 /** One run's steps as the provider-neutral messages the host sent at the time. */
@@ -93,8 +110,8 @@ function fit(messages, maxChars) {
  * The job so far, ready to place before the wake. Null when there is nothing to carry
  * or it cannot fit; the turn then runs as it would have without it.
  */
-export function carryWork(entries, { senders, mayCarry, maxChars, withReasoning = false, renderMail }) {
-  let runs = carriedRuns(entries, { senders, mayCarry });
+export function carryWork(entries, { senders, current, mayCarry, maxChars, withReasoning = false, renderMail }) {
+  let runs = carriedRuns(entries, { senders, mayCarry, current });
   while (runs.length) {
     const messages = runs.flatMap((run) => [
       ...(run.mail.length ? [{ role: 'user', content: renderMail(run.mail) }] : run.ask ? [{ role: 'user', content: run.ask.text ?? '', attachments: run.ask.attachments }] : []),
